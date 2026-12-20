@@ -41,7 +41,7 @@
 
 规则：系统性/范围综述至少检索 2 个学科数据库 + 参考文献回溯；叙述性综述也应在 `02_design.md` 记录实际使用的来源与时间范围。
 
-开放接口渠道：OpenAlex、Crossref、Europe PMC、arXiv 可通过 `lit_fetch.py` 检索与核验（免登录、可审计，见 §1.6）；中文商业库（CNKI、万方、维普）没有合规 API，仍由作者人工检索并在日志中登记。
+开放接口渠道：OpenAlex、Crossref、Europe PMC、arXiv 可通过 `lit_fetch.py` 检索与核验（免登录、可审计，见 §1.6）。中文商业库没有合规开放 API：CNKI 可用 `lit_fetch.py cnki` 低频按需查询知网空间公开题录（仅题录+约 128 字摘要预览，单次 ≤20 条，不翻页）；万方、维普及完整摘要/全文仍由作者人工检索，万方等的检索结果可导出 RIS/EndNote/BibTeX 后交给 `lit_fetch.py import` 解析并在日志中登记。
 
 ### 1.4 检索式示例（仅示格式，实际按主题替换）
 
@@ -70,7 +70,7 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 | Q1 | 2026-12-18 | 人工（机构订阅） | Web of Science | TS=(...) | Article, Review；English | 2015–2026 | 0 | — |
 | Q2 | 2026-12-20 | lit_fetch.py search | OpenAlex、Crossref | "brazing superalloy" | 默认字段 | 2020–2026 | 32 | Europe PMC 超时；已去重 |
 
-使用 `lit_fetch.py search` 时，把输出顶层的 `query`、`sources_ok`、`errors`、`meta.<source>.total`、`count` 填入上表，并用 `-o 04_literature/search-runs/<编号>.json` 保存原始结果备查。
+使用 `lit_fetch.py search` 时，把输出顶层的 `query`、`sources_ok`、`errors`、`meta.<source>.total`、`count` 填入上表，并用 `-o 04_literature/search-runs/<编号>.json` 保存原始结果备查。使用 `cnki` 时记录 `query`、`field`、`total`、`returned`、`status`，并在备注注明是否 `--detail`、是否被拦截（`blocked`）以及“仅摘要预览”；使用 `scholar` 时记录 `count` 与 `via: serpapi`；使用 `import` 时记录导出文件名、`format`、`count` 与导出日期（导出题录仍需逐条核验 DOI/出版社页面后再进证据矩阵）。
 
 ### 1.6 开放接口工具 `lit_fetch.py`（默认渠道）
 
@@ -83,7 +83,20 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 | `verify --bib` | 以 BibTeX 字段为期望值，批量核验文库中所有带 DOI 的条目 | `... verify --bib 04_literature/references.bib -o 04_literature/bib-audit.json` |
 | `oa` | 查询合法 OA 位置与许可（Unpaywall + OpenAlex + PMC） | `... oa 10.xxxx/yyy` |
 | `download` | **仅**下载 OA 来源给出的 PDF，校验 `%PDF-` 文件头并写入 `.source.json` | `... download 10.xxxx/yyy -o 04_literature/fulltext --name zhang2024brazing` |
-| `sources` | 显示当前配置并探测各来源连通性 | `... sources` |
+| `cnki` | 低频查询 CNKI 知网空间公开题录（标题/作者/期刊/年份/期/关键词/摘要预览）；`--detail` 补作者单位与关键词 | `... cnki "高温合金钎料" --field title -n 10 -o 04_literature/search-runs/cnki-1.json`；`... cnki "航空材料学报" --field journal --year-from 2024 -n 5 --detail` |
+| `scholar` | 经 SerpAPI 查询 Google Scholar（需 `SERPAPI_KEY`；无 key 返回 `unavailable`） | `... scholar "brazing superalloy" -n 10 --year-from 2020` |
+| `import` | 解析人工导出的 RIS / EndNote / BibTeX 题录（CNKI、万方、Google Scholar、NoteExpress 等），自动识别编码并合并去重 | `... import cnki.txt wanfang.ris -o 04_literature/search-runs/import.json` |
+| `sources` | 显示当前配置并探测各来源连通性（含可选中文渠道状态） | `... sources` |
+
+**中文学术渠道的边界与用法**（2026-12-20 实测，务必如实告知用户）：
+
+| 渠道 | 能拿到什么 | 限制与正确做法 |
+| --- | --- | --- |
+| CNKI（`cnki` 子命令） | 题名、作者、期刊、日期/年/期、关键词、约 128 字摘要预览、CNKI 文献号、类型；加 `--detail` 可补作者单位（`affiliations`）与关键词 | 知网空间 `search.cnki.com.cn` 公开题录页，无开放 API；连续请求 4–5 次即超时或 403，手机知网详情页短时多次请求跳安全验证。脚本单次 CLI 只发 1 次检索请求、最多 20 条、不翻页；`--detail` 默认最多 3 条、间隔 ≥10 秒，遇 403/验证页立即停止（`detail_status: blocked`，后续条目 `skipped_blocked`）。**不得**重跑轰炸、不得用无头浏览器/打码/换 IP 绕过；完整摘要与全文走机构订阅人工获取。摘要预览必标 `abstract_truncated`，只能用于初筛，不能当完整摘要提取数据；未取得作者单位就留空并标 `[待核实]` |
+| 万方 / 维普（`import` 子命令） | 人工检索后导出文件中的题名、作者、单位（`%+`/`AD`）、期刊、年卷期页、摘要、关键词、DOI、URL | 万方为 SPA + `anti-climb` 人机验证，维普同样无合规公开 API；**不自动抓取**。请作者在浏览器检索后导出 RIS / EndNote / NoteExpress / BibTeX（CNKI 也可用其“导出与分析”），保存为 `.ris`/`.enw`/`.txt`/`.bib` 后运行 `import`；脚本支持 UTF-8/GB18030/UTF-16，按“题名+年份”合并，空字段互补 |
+| Google Scholar（`scholar` 子命令 / `import`） | SerpAPI 返回题名、作者、来源（刊名/年份）、摘要片段（snippet）、被引数、链接 | Google Scholar 无官方 API，直接请求会跳 `/sorry` 验证码且违反其服务条款；**不直接抓取**。仅在自备 `SERPAPI_KEY` 时用 `scholar`（结果为片段，非完整摘要，通常无作者单位与 DOI）；否则人工导出 BibTeX 后 `import`，或改用 `search`（OpenAlex/Crossref） |
+
+`cnki` 的 `--field` 可取 `theme`（主题，默认）、`title`（篇名）、`keyword`（关键词）、`author`（作者）、`journal`（刊名/来源）、`abstract`（摘要）、`affiliation`（单位）、`all`（全文）；`--year-from/--year-to` 限定出版时间。`cnki` 退出码：0 = 成功（含空结果/部分详情被拦截，看 `status`: `ok`/`partial`），2 = 被限流/验证拦截或请求失败（看 `status`: `blocked`/`unavailable` 与 `error`）。`scholar` 退出码：0 = 成功，2 = 未配置 key 或请求失败。`import` 退出码：0 = 至少解析出 1 条，2 = 无记录或文件不可读。
 
 **核验状态**（`verify` 输出的 `status`）：
 
@@ -103,8 +116,10 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 | `UNPAYWALL_EMAIL` | Unpaywall 专用邮箱 | 未设则回退 `LIT_MAILTO` |
 | `OPENALEX_API_KEY` | OpenAlex 免费 key | 无 key 共享 `$0.10/天/IP` 预算（每次查询约 `$0.001`）；免费 key 为 `$1/天`，见 https://openalex.org/settings/api |
 | `NCBI_API_KEY` / `NCBI_EMAIL` | PMC ID Converter 等 NCBI 接口 | 可选 |
+| `SERPAPI_KEY`（或 `SERPAPI_API_KEY`） | SerpAPI key，仅 `scholar` 子命令使用 | 可选；未设时 `scholar` 返回 `unavailable`，改用 `search`、人工检索后 `import` 或 websearch |
 
-- 限速已内置：Crossref ≤1 req/s、OpenAlex 0.25s 间隔、Europe PMC 0.5s、arXiv 3s、Unpaywall 0.25s、PMC 0.4s。429/503 自动退避重试 2 次；单源失败不影响其他来源，`errors` 字段如实返回。
+- 限速已内置：Crossref ≤1 req/s、OpenAlex 0.25s 间隔、Europe PMC 0.5s、arXiv 3s、Unpaywall 0.25s、PMC 0.4s、CNKI 检索 8s / 详情 10s（且单次 CLI 只发一次检索请求）。429/503 自动退避重试 2 次；单源失败不影响其他来源，`errors` 字段如实返回。
+- 中文渠道仅在需要时按需调用（例如确认中文库是否已有同类综述、补检《航空材料学报》近年论文）：每次只跑一条检索式，间隔至少十几秒到数分钟；返回 `blocked`/超时立即停手，改用 `import` 人工导出或稍后重试，绝不并发、翻页或反复重试。
 - `--cache-dir 04_literature/.cache` 可缓存 24 小时内的 JSON 响应，避免重复核验反复请求（缓存目录不提交）。
 - `verify --bib` 与 `check_refs.py --online` 会对每条 DOI 请求 Crossref + OpenAlex，耗时约每条约 1–2 秒；批量核验建议配置 `LIT_MAILTO` 并耐心等待。
 - **可选 MCP（默认禁用）**：`.opencode/opencode.json` 预置 `academic-search`（`nature-academic-search`，MIT）与 `paper-search`（`paper-search-mcp`，MIT），均带 `"disabled": true`。需要时把对应条目的 `disabled` 改为 `false`（本机需安装 `uv`，见 README），再用 `opencode mcp list` 确认连接。`paper-search` 只用于 OA 来源，**禁止**使用 Sci-Hub 回退或 `--use-scihub`；不配置任何第三方 LLM 中转。
@@ -189,7 +204,7 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 ## 8. 检索资源与常见问题
 
 - 全文获取顺序（合法渠道优先）：① `lit_fetch.py oa <DOI>` 查询 OA 位置 → `download` 下载 OA PDF（保存到 `04_literature/fulltext/`，附 `.source.json` 来源审计）；② PMC / Europe PMC / arXiv / 作者主页 / 机构知识库；③ 仍无全文时走机构图书馆人工获取（付费墙文章由作者下载，agent 不代登）。
-- 合规红线：不使用 Sci-Hub 及镜像，不绕过付费墙/验证码/登录，不批量抓取 CNKI / 万方 / 维普 / Google Scholar；中文商业库只做人工检索并登记日志。
+- 合规红线：不使用 Sci-Hub 及镜像，不绕过付费墙/验证码/登录；不批量抓取或翻页爬取 CNKI / 万方 / 维普 / Google Scholar，不使用浏览器自动化/无头浏览器/打码/代理池规避人机验证。CNKI 仅用 `lit_fetch.py cnki` 低频按需查公开题录；万方、维普与未配置 `SERPAPI_KEY` 的 Google Scholar 只做人工检索 + `lit_fetch.py import` 解析导出题录，并在日志中如实登记渠道与限制。
 - 无法获得全文时标注 `[仅摘要]` / `[未见全文]`，并列入待人工获取清单，不要编造细节或推测结论。
 - 数据库不可用（429/超时/无 key）：改用 `lit_fetch.py` 其他来源或 websearch 降级，并在检索日志的 `errors`/备注中如实记录工具限制，不得用记忆补全。
 - 检索结果过少：减少 AND 概念块、增加同义词、放宽时间、启用滚雪球；结果过多：加限定字段（标题）、限定文献类型、缩小时间窗、加核心概念块。

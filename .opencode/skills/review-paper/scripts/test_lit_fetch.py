@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -413,6 +414,277 @@ class CliTests(unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertEqual(data["probes"]["openalex"]["status"], "ok")
         self.assertIn("config", data)
+
+
+CNKI_LIST_JSON = {
+    "totalCount": 2,
+    "articleList": [
+        {
+            "title": "Co基~#@钎料@#~钎焊CMC/~#@高温合金@#~接头界面组织",
+            "summary": "研究了Co基钎料对CMC/高温合金接头界面组织和力学性能的影响，揭示了界面反应层演化规律与接头强度之间的关系，为新型钎料设计提供了依据...",
+            "author": "陈修凯;陶军;柴禄;",
+            "originate": "航空材料学报",
+            "publishTime": "2026-01-30",
+            "keyWord": "钎料;高温合金;界面组织",
+            "dbType": "CJFD",
+            "dbName": "CJFDTEMP",
+            "fileName": "HKGJ202603009",
+            "arcitleType": "期刊",
+            "year": "2026",
+            "period": "3",
+        },
+        {
+            "title": "无摘要记录",
+            "summary": "",
+            "author": "",
+            "originate": "测试期刊",
+            "publishTime": "2025-12-01",
+            "keyWord": "",
+            "dbType": "CCND",
+            "dbName": "CCNDTEMP",
+            "fileName": "TEST202512010001",
+            "arcitleType": "报纸",
+        },
+    ],
+}
+
+CNKI_DETAIL_HTML = """<html><body>
+<div class="c-card__title2">示例钎料研究进展</div>
+<div class="c-card__author"><!--[--><a href="//wap.cnki.net/touch/web/Organization/List/0001.html">示例大学材料学院;</a><a href="//wap.cnki.net/touch/web/Organization/List/0002.html">示例研究所</a><!--]--><a href="javascript:void(0);" class="author-icon"> | </a><!--[--><a href="//wap.cnki.net/touch/web/Scholar/Index/?code=1&amp;name=%E5%BC%A0%E4%B8%89">张三 </a><a href="//wap.cnki.net/touch/web/Scholar/Index/?code=2&amp;name=%E6%9D%8E%E5%9B%9B">李四</a><!--]--></div>
+<div class="c-card__aritcle">本文综述了示例钎料的研究进展，讨论了降熔元素与扩散行为之间的关系，并展望了未来方向...</div>
+<div class="c-card__paper-name">关键词:</div><div class="c-card__paper-content c-card__paper-content-normal" style="flex-wrap:wrap;"><a href="#">钎料；</a><a href="#">高温合金；</a></div>
+<a class="c-book" href="#"><div class="c-book__title">航空材料学报</div><div class="c-book__time">2026年11期</div></a>
+</body></html>"""
+
+
+class CnkiTests(unittest.TestCase):
+    def test_cnki_clean_record(self):
+        self.assertEqual(lf.cnki_clean("Co基~#@钎料@#~钎焊"), "Co基钎料钎焊")
+        r = lf._cnki_record(CNKI_LIST_JSON["articleList"][0])
+        self.assertEqual(r["title"], "Co基钎料钎焊CMC/高温合金接头界面组织")
+        self.assertEqual(r["authors"], ["陈修凯", "陶军", "柴禄"])
+        self.assertEqual(r["keywords"], ["钎料", "高温合金", "界面组织"])
+        self.assertEqual(r["journal"], "航空材料学报")
+        self.assertEqual(r["year"], 2026)
+        self.assertEqual(r["issue"], "3")
+        self.assertEqual(r["cnki_id"], "HKGJ202603009")
+        self.assertTrue(r["abstract_truncated"])
+        self.assertFalse(r["abstract"].endswith("..."))
+        self.assertEqual(r["url"], "https://www.cnki.com.cn/Article/CJFDTOTAL-HKGJ202603009.htm")
+        empty = lf._cnki_record(CNKI_LIST_JSON["articleList"][1])
+        self.assertEqual(empty["authors"], [])
+        self.assertFalse(empty["abstract_truncated"])
+        self.assertEqual(empty["url"], "")
+
+    def test_cnki_search_params(self):
+        p = lf._cnki_search_params("高温合金钎料", "title", 10, 2020, 2024)
+        self.assertEqual(p["searchType"], "MulityTermsSearch")
+        self.assertEqual(p["Title"], "高温合金钎料")
+        self.assertEqual(p["Theme"], "")
+        self.assertEqual(p["PublishTimeBegin"], "2020-01-01")
+        self.assertEqual(p["PublishTimeEnd"], "2024-12-31")
+        p = lf._cnki_search_params("钎焊", "all", 10, None, None)
+        self.assertEqual(p["searchType"], "QuickSearch")
+        self.assertEqual(p["Content"], "钎焊")
+        self.assertEqual(p["Order"], "1")
+
+    def test_cnki_detail_parse(self):
+        html = CNKI_DETAIL_HTML.encode("utf-8")
+        with mock.patch.object(lf, "_cnki_open", return_value=(html, lf.CNKI_WAP_DETAIL.format(cnki_id="X"))):
+            info = lf.cnki_detail("X", cfg(), object())
+        self.assertEqual(info["status"], "ok")
+        self.assertEqual(info["authors"], ["张三", "李四"])
+        self.assertEqual(info["affiliations"], ["示例大学材料学院", "示例研究所"])
+        self.assertEqual(info["keywords"], ["钎料", "高温合金"])
+        self.assertEqual(info["journal"], "航空材料学报")
+        self.assertEqual(info["issue"], "11")
+        self.assertTrue(info["abstract_truncated"])
+        self.assertIn("降熔元素", info["abstract"])
+
+    def test_cnki_detail_blocked(self):
+        page = "<html><title>安全验证</title><body>请完成安全验证</body></html>".encode("utf-8")
+        final = "https://wap.cnki.net/touch/verify?returnurl=x"
+        with mock.patch.object(lf, "_cnki_open", return_value=(page, final)):
+            info = lf.cnki_detail("X", cfg(), object())
+        self.assertEqual(info["status"], "blocked")
+
+    def test_cnki_search_flow_and_cli(self):
+        calls = []
+
+        def fake_open(opener, url, c, source, data=None, headers=None, timeout=None):
+            calls.append((url, data))
+            if url == lf.CNKI_SEARCH_API:
+                return json.dumps(CNKI_LIST_JSON, ensure_ascii=False).encode("utf-8"), url
+            return b"<html>ok</html>", url
+
+        with mock.patch.object(lf, "_cnki_open", side_effect=fake_open), redirect_stdout(io.StringIO()) as buf:
+            code = lf.main(["cnki", "高温合金钎料", "--field", "title", "-n", "1"])
+        self.assertEqual(code, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["returned"], 1)
+        self.assertEqual(data["records"][0]["cnki_id"], "HKGJ202603009")
+        self.assertEqual(len(calls), 2)
+        self.assertIn(b"Title=", calls[1][1])
+
+    def test_cnki_blocked_cli(self):
+        def fake_open(*a, **k):
+            raise lf.SourceError("cnki", "u", "HTTP 403（可能触发访问限制）", status=403)
+
+        with mock.patch.object(lf, "_cnki_open", side_effect=fake_open), redirect_stdout(io.StringIO()) as buf:
+            code = lf.main(["cnki", "钎焊"])
+        self.assertEqual(code, 2)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["status"], "blocked")
+
+    def test_cnki_detail_budget_stops_on_block(self):
+        list_calls = []
+
+        def fake_open(opener, url, c, source, data=None, headers=None, timeout=None):
+            if url == lf.CNKI_SEARCH_API:
+                payload = {"totalCount": 3, "articleList": [CNKI_LIST_JSON["articleList"][0]] * 3}
+                return json.dumps(payload, ensure_ascii=False).encode("utf-8"), url
+            if url == lf.CNKI_SEARCH_PAGE or url.startswith(lf.CNKI_SEARCH_PAGE + "?"):
+                return b"<html>ok</html>", url
+            list_calls.append(url)
+            return "<html>安全验证</html>".encode("utf-8"), "https://wap.cnki.net/touch/verify"
+
+        with mock.patch.object(lf, "_cnki_open", side_effect=fake_open):
+            res = lf.cnki_search("x", cfg(), detail=True, detail_limit=3, limit=3)
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual(len(list_calls), 1)
+        self.assertEqual(res["records"][0]["detail_status"], "blocked")
+        self.assertEqual(res["records"][1]["detail_status"], "skipped_blocked")
+
+
+class ScholarTests(unittest.TestCase):
+    def test_scholar_requires_key(self):
+        with mock.patch.object(lf.Config, "from_env", return_value=cfg()), redirect_stdout(io.StringIO()) as buf:
+            code = lf.main(["scholar", "brazing"])
+        self.assertEqual(code, 2)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["status"], "unavailable")
+
+    def test_scholar_mapping(self):
+        api = {
+            "organic_results": [
+                {
+                    "title": "Synergistic design of brazing filler metals",
+                    "link": "https://example.org/1",
+                    "snippet": "This review discusses brazing filler metals for superalloys.",
+                    "publication_info": {
+                        "summary": "Y Zhang, X Li - Journal of Alloys and Compounds, 2024 - Elsevier",
+                        "authors": [{"name": "Y Zhang"}, {"name": "X Li"}],
+                    },
+                    "inline_links": {"cited_by": {"total": 12}},
+                }
+            ]
+        }
+        with mock.patch.object(lf, "http_get_json", return_value=api) as mocked:
+            res = lf.search_google_scholar("brazing", cfg(serpapi_key="secret-key"), limit=5, year_from=2020)
+        self.assertEqual(res["status"], "ok")
+        self.assertEqual(res["count"], 1)
+        r = res["records"][0]
+        self.assertEqual(r["authors"], ["Y Zhang", "X Li"])
+        self.assertEqual(r["year"], 2024)
+        self.assertEqual(r["cited_by"], 12)
+        self.assertEqual(r["via"], "serpapi")
+        url = mocked.call_args[0][0]
+        self.assertIn("engine=google_scholar", url)
+        self.assertIn("as_ylo=2020", url)
+
+    def test_scholar_error_message_masks_key(self):
+        def boom(url, c, source):
+            raise lf.SourceError(source, "https://serpapi.com/search.json", "HTTP 401 secret-key")
+
+        with mock.patch.object(lf, "http_get_json", side_effect=boom):
+            with self.assertRaises(lf.SourceError) as ctx:
+                lf.search_google_scholar("x", cfg(serpapi_key="secret-key"))
+        self.assertNotIn("secret-key", str(ctx.exception))
+        self.assertIn("***", str(ctx.exception))
+
+
+class ImportTests(unittest.TestCase):
+    RIS = (
+        "TY  - JOUR\nAU  - 刘申\nAU  - 张铁邦\nTI  - 示例题名一\nJO  - 焊管\nPY  - 2026\n"
+        "VL  - 49\nIS  - 11\nSP  - 1\nEP  - 10\nAB  - 示例摘要一。\nKW  - 钎焊\nKW  - 高温合金\n"
+        "AD  - 示例大学\nDO  - 10.1000/example.1\nUR  - https://example.org/1\nER  - \n"
+    )
+    TAGGED = (
+        "%0 Journal Article\n%A 张三\n%A 李四\n%T 示例题名二\n%J 航空材料学报\n%D 2025年\n"
+        "%V 45\n%N 6\n%P 10-20\n%X 示例摘要二。\n%K 单晶；钎焊\n%+ 示例研究所\n"
+        "%R 10.1000/example.2\n%U https://example.org/2\n"
+    )
+    BIB = (
+        "@article{key1,\n author = {王五 and 赵六},\n title = {示例题名三},\n journal = {焊接学报},\n"
+        " year = {2024},\n number = {3},\n pages = {5--15},\n keywords = {钎料; 综述},\n"
+        " abstract = {示例摘要三。},\n doi = {10.1000/example.3}\n}\n"
+    )
+
+    def test_parse_ris(self):
+        raws = lf.parse_ris_records(self.RIS)
+        self.assertEqual(len(raws), 1)
+        r = lf._normalize_import_record(raws[0], "ris", "a.ris")
+        self.assertEqual(r["authors"], ["刘申", "张铁邦"])
+        self.assertEqual(r["keywords"], ["钎焊", "高温合金"])
+        self.assertEqual(r["affiliations"], ["示例大学"])
+        self.assertEqual(r["pages"], "1-10")
+        self.assertEqual(r["doi"], "10.1000/example.1")
+        self.assertEqual(r["type"], "journal-article")
+
+    def test_parse_tagged(self):
+        raws = lf.parse_tagged_records(self.TAGGED)
+        self.assertEqual(len(raws), 1)
+        r = lf._normalize_import_record(raws[0], "tagged", "a.enw")
+        self.assertEqual(r["authors"], ["张三", "李四"])
+        self.assertEqual(r["year"], 2025)
+        self.assertEqual(r["issue"], "6")
+        self.assertEqual(r["affiliations"], ["示例研究所"])
+        self.assertEqual(r["keywords"], ["单晶", "钎焊"])
+        self.assertEqual(r["doi"], "10.1000/example.2")
+
+    def test_parse_bib_and_dedupe(self):
+        raws = lf.parse_bib_records(self.BIB)
+        self.assertEqual(len(raws), 1)
+        r = lf._normalize_import_record(raws[0], "bib", "a.bib")
+        self.assertEqual(r["authors"], ["王五", "赵六"])
+        self.assertEqual(r["pages"], "5-15")
+        self.assertEqual(r["keywords"], ["钎料", "综述"])
+        # 同名同年记录合并，空字段由另一条补齐
+        a = dict(r, abstract="", affiliations=[], volume="")
+        b = dict(r, abstract="更完整摘要", affiliations=["示例单位"], volume="46")
+        merged = lf._merge_import_records([a, b])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["abstract"], "更完整摘要")
+        self.assertEqual(merged[0]["affiliations"], ["示例单位"])
+        self.assertEqual(merged[0]["volume"], "46")
+
+    def test_import_cli_gb18030(self):
+        with tempfile.TemporaryDirectory() as td:
+            p1 = Path(td) / "cnki.txt"
+            p1.write_bytes(self.TAGGED.encode("gb18030"))
+            p2 = Path(td) / "wf.ris"
+            p2.write_text(self.RIS, encoding="utf-8")
+            out = Path(td) / "out.json"
+            with redirect_stdout(io.StringIO()):
+                code = lf.main(["import", str(p1), str(p2), "-o", str(out)])
+            self.assertEqual(code, 0)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["count"], 2)
+            self.assertEqual([f["format"] for f in data["files"]], ["tagged", "ris"])
+            self.assertEqual(data["records"][0]["title"], "示例题名二")
+
+    def test_parse_export_detect(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "x.txt"
+            p.write_text(self.RIS, encoding="utf-8")
+            fmt, recs = lf.parse_export_file(p)
+            self.assertEqual(fmt, "ris")
+            self.assertEqual(len(recs), 1)
+            p.write_text(self.BIB, encoding="utf-8")
+            fmt, recs = lf.parse_export_file(p)
+            self.assertEqual(fmt, "bib")
+            self.assertEqual(len(recs), 1)
 
 
 if __name__ == "__main__":

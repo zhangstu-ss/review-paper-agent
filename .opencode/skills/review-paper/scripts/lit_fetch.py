@@ -3,8 +3,10 @@
 """lit_fetch.py — 综述文献检索 / 元数据核验 / 合法 OA 全文获取（仅用标准库）
 
 合规声明：只从 OpenAlex / Unpaywall / PMC 等公开接口返回的开放获取（OA）链接下载 PDF；
-不访问 Sci-Hub，不绕过付费墙或登录，不抓取 CNKI / 万方 / Google Scholar。未找到合法 OA
-链接时只报告结果并提示走机构渠道人工获取。
+不访问 Sci-Hub，不绕过付费墙、登录或验证码。CNKI 仅查询“知网空间”公开题录页的元数据
+（标题/作者/期刊/日期/关键词/摘要片段，可选详情页作者单位），单次最多 20 条，遇 403/安全
+验证立即停止；万方/Google Scholar 不直接抓取，分别走“人工导出题录导入”与 SerpAPI。
+未找到合法 OA 链接时只报告结果并提示走机构渠道人工获取。
 
 用法（建议在项目根目录运行）:
     python .opencode/skills/review-paper/scripts/lit_fetch.py search "brazing superalloy" -n 10
@@ -12,6 +14,10 @@
     python .../lit_fetch.py verify 10.1016/j.jallcom.2020.155775 \
         --expected-title "题名" --expected-first-author Zhang --expected-year 2020 --expected-journal "Journal of ..."
     python .../lit_fetch.py verify --bib 04_literature/references.bib
+    python .../lit_fetch.py cnki "高温合金钎料" --field theme -n 10
+    python .../lit_fetch.py cnki "航空材料学报" --field journal --detail -n 5
+    python .../lit_fetch.py scholar "brazing superalloy" -n 10   # 需 SERPAPI_KEY
+    python .../lit_fetch.py import cnki-export.txt wanfang-export.ris --out records.json
     python .../lit_fetch.py oa 10.xxxx/yyy
     python .../lit_fetch.py download 10.xxxx/yyy -o 04_literature/fulltext --name zhang2020brazing
     python .../lit_fetch.py sources
@@ -22,6 +28,7 @@
     OPENALEX_API_KEY   OpenAlex 免费 key（无 key 共享 $0.10/天/IP 预算，key 为 $1/天）
     NCBI_API_KEY       NCBI E-utilities key（可选）
     NCBI_EMAIL         NCBI 联系邮箱（未设则回退 LIT_MAILTO）
+    SERPAPI_KEY        SerpAPI key（可选；仅 `scholar` 子命令使用，查询 Google Scholar）
 
 全局选项（写在子命令之前）:
     --mailto EMAIL    覆盖 LIT_MAILTO
@@ -31,6 +38,9 @@
 退出码:
     search   0 = 至少一个来源成功；1 = 参数错误或全部来源失败
     verify   0 = 全部 verified；1 = 存在 mismatch / not_found / manual_needed / 无 DOI
+    cnki     0 = 成功（含空结果）；2 = 被限流/验证拦截或请求失败
+    scholar  0 = 成功；2 = 未配置 SERPAPI_KEY 或请求失败
+    import   0 = 至少解析出 1 条记录；2 = 无记录/文件不可读
     oa       0 = 查询完成（is_oa 字段见输出）
     download 0 = 已保存 PDF；2 = 无合法 OA PDF 或下载失败
     sources  0 = 探测完成
@@ -52,13 +62,14 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
+from http.cookiejar import CookieJar
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlparse
-from urllib.request import Request, urlopen
+from urllib.parse import quote, unquote, urlencode, urlparse
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DOCS_URL = "https://github.com/zhangstu-ss/review-paper-agent"
 MAX_PDF_BYTES = 50 * 1024 * 1024
 BIB_SKIP_TYPES = {"string", "comment", "preamble"}
@@ -72,6 +83,10 @@ MIN_INTERVALS = {
     "api.unpaywall.org": 0.25,
     "www.ncbi.nlm.nih.gov": 0.4,
     "eutils.ncbi.nlm.nih.gov": 0.4,
+    # 中文商业库限流严格：单次 CLI 只发 1 次检索请求；详情页逐条间隔。
+    "search.cnki.com.cn": 8.0,
+    "wap.cnki.net": 10.0,
+    "serpapi.com": 1.0,
 }
 
 
@@ -96,6 +111,7 @@ class Config:
         openalex_key: str = "",
         ncbi_key: str = "",
         ncbi_email: str = "",
+        serpapi_key: str = "",
         timeout: float = 20.0,
         cache_dir: Optional[str] = None,
         retries: int = 2,
@@ -105,6 +121,7 @@ class Config:
         self.openalex_key = (openalex_key or "").strip()
         self.ncbi_key = (ncbi_key or "").strip()
         self.ncbi_email = (ncbi_email or "").strip() or self.mailto
+        self.serpapi_key = (serpapi_key or "").strip()
         self.timeout = float(timeout or 20.0)
         self.cache_dir = Path(cache_dir).expanduser().resolve() if cache_dir else None
         self.retries = max(0, int(retries))
@@ -117,6 +134,7 @@ class Config:
             openalex_key=os.environ.get("OPENALEX_API_KEY", ""),
             ncbi_key=os.environ.get("NCBI_API_KEY", ""),
             ncbi_email=os.environ.get("NCBI_EMAIL", ""),
+            serpapi_key=os.environ.get("SERPAPI_KEY", "") or os.environ.get("SERPAPI_API_KEY", ""),
             timeout=timeout if timeout is not None else 20.0,
             cache_dir=cache_dir,
         )
@@ -132,6 +150,7 @@ class Config:
             "unpaywall_email": _mask_email(self.unpaywall_email),
             "openalex_api_key": "configured" if self.openalex_key else "not configured",
             "ncbi_api_key": "configured" if self.ncbi_key else "not configured",
+            "serpapi_key": "configured" if self.serpapi_key else "not configured",
             "timeout_sec": self.timeout,
             "cache_dir": str(self.cache_dir) if self.cache_dir else None,
         }
@@ -1164,6 +1183,654 @@ def download_oa_pdf(
 
 
 # ---------------------------------------------------------------------------
+# 中文商业库题录（CNKI 知网空间）与题录文件导入
+# ---------------------------------------------------------------------------
+
+CNKI_SEARCH_PAGE = "https://search.cnki.com.cn/Search/Result"
+CNKI_SEARCH_API = "https://search.cnki.com.cn/api/search/listresult"
+CNKI_WAP_DETAIL = "https://wap.cnki.net/touch/web/Journal/Article/{cnki_id}.html"
+CNKI_DESKTOP_DETAIL = "https://www.cnki.com.cn/Article/CJFDTOTAL-{cnki_id}.htm"
+CNKI_HIGHLIGHT_RE = re.compile(r"~#@(.*?)@#~", re.S)
+CNKI_FIELDS = {
+    "theme": "Theme",
+    "title": "Title",
+    "keyword": "KeyWd",
+    "author": "Author",
+    "journal": "Originate",
+    "abstract": "Summary",
+    "affiliation": "Unit",
+}
+CNKI_TYPE_NAMES = {
+    "CJFD": "期刊论文",
+    "CPFD": "会议论文",
+    "CCND": "报纸",
+    "CDMD": "学位论文",
+    "IPFD": "专利",
+    "SCPD": "标准",
+    "CJFN": "期刊",
+}
+CNKI_ABSTRACT_PREVIEW_CHARS = 120
+
+
+def cnki_clean(value: Any) -> str:
+    """清理知网检索结果中的高亮标记（~#@词@#~）、HTML 与多余空白。"""
+    s = CNKI_HIGHLIGHT_RE.sub(r"\1", str(value or ""))
+    s = clean_text(s)
+    return s.replace("\u3000", " ").strip()
+
+
+def _split_cnki_list(value: Any) -> List[str]:
+    return [x.strip() for x in re.split(r"[;；]", str(value or "")) if x.strip()]
+
+
+def _extract_year(value: Any) -> Optional[int]:
+    m = re.search(r"(19|20)\d{2}", str(value or ""))
+    return int(m.group(0)) if m else None
+
+
+def _cnki_abstract(summary: Any) -> Tuple[str, bool]:
+    text = cnki_clean(summary)
+    truncated = bool(re.search(r"(\.\.\.|…)\s*$", text)) or len(text) >= CNKI_ABSTRACT_PREVIEW_CHARS
+    text = re.sub(r"(\.\.\.|…)+\s*$", "", text).strip()
+    return text, truncated
+
+
+def _cnki_record(item: Dict[str, Any]) -> Dict[str, Any]:
+    cnki_id = str(item.get("fileName") or "").strip()
+    db_type = str(item.get("dbType") or "").strip().upper()
+    db_name = str(item.get("dbName") or "").strip()
+    abstract, truncated = _cnki_abstract(item.get("summary"))
+    authors = _split_cnki_list(item.get("author"))
+    keywords = _split_cnki_list(item.get("keyWord"))
+    journal = cnki_clean(item.get("originate"))
+    date = cnki_clean(item.get("publishTime"))
+    year = _extract_year(item.get("year") or date)
+    issue = cnki_clean(item.get("period"))
+    url = CNKI_DESKTOP_DETAIL.format(cnki_id=cnki_id) if (cnki_id and db_type == "CJFD") else ""
+    wap_url = CNKI_WAP_DETAIL.format(cnki_id=cnki_id) if (cnki_id and db_type == "CJFD") else ""
+    return {
+        "source": "cnki",
+        "title": cnki_clean(item.get("title")),
+        "authors": authors,
+        "affiliations": [],
+        "journal": journal,
+        "date": date,
+        "year": year,
+        "volume": "",
+        "issue": issue,
+        "keywords": keywords,
+        "abstract": abstract,
+        "abstract_truncated": truncated,
+        "abstract_chars": len(abstract),
+        "abstract_kind": "preview",
+        "type": cnki_clean(item.get("arcitleType")) or CNKI_TYPE_NAMES.get(db_type, db_type),
+        "db_type": db_type,
+        "db_name": db_name,
+        "cnki_id": cnki_id,
+        "url": url,
+        "wap_url": wap_url,
+        "detail_status": "not_requested",
+        "detail_error": "",
+        "download_count": item.get("downloadCount"),
+        "cited_count": item.get("quoteCount"),
+    }
+
+
+def _cnki_search_params(query: str, field: str, limit: int, year_from: Optional[int], year_to: Optional[int]) -> Dict[str, str]:
+    q = (query or "").strip()
+    params = {
+        "searchType": "QuickSearch", "ArticleType": "0", "ReSearch": "",
+        "ParamIsNullOrEmpty": "false", "Islegal": "true",
+        "Content": q, "Theme": q, "Title": "", "KeyWd": "", "Author": "",
+        "SearchFund": "", "Originate": "", "Summary": "", "PublishTimeBegin": "",
+        "PublishTimeEnd": "", "MapNumber": "", "Name": "", "Issn": "", "Cn": "",
+        "Unit": "", "Public": "", "Boss": "", "FirstBoss": "", "Catalog": "",
+        "Reference": "", "Speciality": "", "Type": "", "Subject": "",
+        "SpecialityCode": "", "UnitCode": "", "Year": "", "AcefuthorFilter": "",
+        "BossCode": "", "Fund": "", "Level": "", "Elite": "", "Organization": "",
+        "Order": "1", "Page": "1", "PageIndex": "1", "ExcludeField": "", "ZtCode": "",
+    }
+    if field != "all":
+        params["searchType"] = "MulityTermsSearch"
+        params["Content"] = ""
+        params["Theme"] = ""
+        params[CNKI_FIELDS[field]] = q
+    if year_from:
+        params["PublishTimeBegin"] = f"{int(year_from)}-01-01"
+    if year_to:
+        params["PublishTimeEnd"] = f"{int(year_to)}-12-31"
+    return params
+
+
+def _cnki_open(opener: Any, url: str, cfg: Config, source: str, data: Optional[bytes] = None,
+               headers: Optional[Dict[str, str]] = None, timeout: Optional[float] = None) -> Tuple[bytes, str]:
+    host = urlparse(url).hostname or ""
+    hdrs = {
+        "User-Agent": cfg.user_agent,
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+    }
+    if data is not None:
+        hdrs["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
+        hdrs["X-Requested-With"] = "XMLHttpRequest"
+        hdrs["Accept"] = "application/json, text/javascript, */*; q=0.01"
+    if headers:
+        hdrs.update(headers)
+    _limiter_for(host).wait()
+    req = Request(url, data=data, headers=hdrs, method="POST" if data is not None else "GET")
+    try:
+        with opener.open(req, timeout=timeout or cfg.timeout) as resp:
+            return resp.read(), resp.geturl()
+    except HTTPError as e:
+        hint = "（可能触发访问限制，请稍后重试或改人工检索）" if e.code in (403, 429, 503) else ""
+        raise SourceError(source, url, f"HTTP {e.code}{hint}", status=e.code)
+    except (URLError, TimeoutError, socket.timeout, OSError) as e:
+        raise SourceError(source, url, f"网络错误: {e}")
+
+
+def _looks_blocked(text: str, final_url: str = "") -> bool:
+    low = (final_url or "").lower()
+    if "/verify" in low or "captcha" in low:
+        return True
+    return any(k in text for k in ("安全验证", "请完成安全验证", "验证码", "访问验证", "fault filter abort"))
+
+
+def cnki_detail(cnki_id: str, cfg: Config, opener: Any) -> Dict[str, Any]:
+    """读取手机知网公开详情页：作者单位、关键词、期刊/年/期与摘要预览。"""
+    url = CNKI_WAP_DETAIL.format(cnki_id=cnki_id)
+    try:
+        raw, final_url = _cnki_open(opener, url, cfg, "cnki-detail")
+    except SourceError as e:
+        status = "blocked" if e.status in (403, 429, 503) else "unavailable"
+        return {"status": status, "error": e.message}
+    text = raw.decode("utf-8", errors="replace")
+    if _looks_blocked(text, final_url):
+        return {"status": "blocked", "error": "触发 CNKI 安全验证（未尝试绕过）"}
+
+    title = _first_group(r'<div class="c-card__title2">(.*?)</div>', text)
+    block = _first_html(r'<div class="c-card__author">(.*?)</div>', text)
+    affiliations = [cnki_clean(x).strip("；; ") for x in re.findall(r'<a[^>]+href="[^"]*?/Organization/List/[^"]*"[^>]*>(.*?)</a>', block, re.S)]
+    authors = []
+    for href, name in re.findall(r'<a[^>]+href="([^"]*?/Scholar/Index/[^"]*)"[^>]*>(.*?)</a>', block, re.S):
+        clean_name = cnki_clean(name)
+        if not clean_name:
+            m = re.search(r"[?&]name=([^&]+)", href)
+            clean_name = unquote(m.group(1)) if m else ""
+        if clean_name:
+            authors.append(clean_name)
+    abstract = _first_group(r'<div class="c-card__aritcle">(.*?)</div>', text)
+    abstract_text, abstract_truncated = _cnki_abstract(abstract)
+    keywords: List[str] = []
+    m = re.search(r'关键词[:：]\s*</div>\s*<div[^>]*class="c-card__paper-content[^"]*"[^>]*>(.*?)</div>', text, re.S)
+    if m:
+        keywords = [cnki_clean(x).strip("；;，, ") for x in re.findall(r"<a[^>]*>(.*?)</a>", m.group(1), re.S) if cnki_clean(x)]
+    journal = _first_group(r'<div class="c-book__title">(.*?)</div>', text)
+    issue_text = _first_group(r'<div class="c-book__time">(.*?)</div>', text)
+    issue = ""
+    m = re.search(r"\d{4}\s*年\s*([^\s<]+?)\s*期", issue_text)
+    if m:
+        issue = cnki_clean(m.group(1))
+    return {
+        "status": "ok",
+        "title": title,
+        "authors": authors,
+        "affiliations": affiliations,
+        "journal": journal,
+        "issue": issue,
+        "abstract": abstract_text,
+        "abstract_truncated": abstract_truncated,
+        "keywords": keywords,
+        "detail_url": final_url,
+    }
+
+
+def _first_group(pattern: str, text: str) -> str:
+    m = re.search(pattern, text or "", re.S)
+    return cnki_clean(m.group(1)) if m else ""
+
+
+def _first_html(pattern: str, text: str) -> str:
+    m = re.search(pattern, text or "", re.S)
+    return m.group(1) if m else ""
+
+
+def cnki_search(
+    query: str,
+    cfg: Config,
+    field: str = "theme",
+    limit: int = 10,
+    year_from: Optional[int] = None,
+    year_to: Optional[int] = None,
+    detail: bool = False,
+    detail_limit: int = 3,
+) -> Dict[str, Any]:
+    """查询知网空间公开题录页。只做单页、低频、最多 20 条的元数据查询。"""
+    if field not in CNKI_FIELDS and field != "all":
+        raise SourceError("cnki", CNKI_SEARCH_PAGE, f"不支持的字段: {field}")
+    limit = min(max(int(limit), 1), 20)
+    detail_limit = min(max(int(detail_limit), 0), limit)
+    opener = build_opener(HTTPCookieProcessor(CookieJar()))
+    page_url = CNKI_SEARCH_PAGE + "?" + urlencode({"content": query})
+    raw, final_url = _cnki_open(opener, page_url, cfg, "cnki")
+    if _looks_blocked(raw.decode("utf-8", errors="replace"), final_url):
+        raise SourceError("cnki", page_url, "触发 CNKI 安全验证（未尝试绕过）；请稍后重试或改人工检索", status=403)
+
+    params = _cnki_search_params(query, field, limit, year_from, year_to)
+    body = urlencode(params).encode("utf-8")
+    raw, final_url = _cnki_open(
+        opener, CNKI_SEARCH_API, cfg, "cnki", data=body,
+        headers={"Referer": page_url},
+    )
+    text = raw.decode("utf-8-sig", errors="replace")
+    if _looks_blocked(text, final_url):
+        raise SourceError("cnki", CNKI_SEARCH_API, "触发 CNKI 安全验证（未尝试绕过）；请稍后重试或改人工检索", status=403)
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        raise SourceError("cnki", CNKI_SEARCH_API, "响应不是 JSON（可能被限流或改版）")
+    if not isinstance(obj, dict):
+        raise SourceError("cnki", CNKI_SEARCH_API, "响应结构异常")
+
+    items = obj.get("articleList") or []
+    records = [_cnki_record(x) for x in items[:limit] if isinstance(x, dict)]
+    warnings = [
+        "CNKI 公开题录页只提供约 128 字摘要预览；完整摘要与全文需机构订阅或人工获取。",
+        "摘要片段不能作为数据提取依据；引用具体数据、工艺参数或性能指标必须回原文核实。",
+    ]
+    detail_blocked = False
+    if detail and records:
+        for rec in records[:detail_limit]:
+            if not rec.get("cnki_id") or rec.get("db_type") != "CJFD":
+                rec["detail_status"] = "unsupported"
+                continue
+            if detail_blocked:
+                rec["detail_status"] = "skipped_blocked"
+                continue
+            info = cnki_detail(rec["cnki_id"], cfg, opener)
+            rec["detail_status"] = info.get("status", "unavailable")
+            rec["detail_error"] = info.get("error", "")
+            if info.get("status") == "ok":
+                rec["affiliations"] = info.get("affiliations") or rec["affiliations"]
+                if info.get("authors"):
+                    rec["authors"] = info["authors"]
+                if info.get("keywords"):
+                    rec["keywords"] = info["keywords"]
+                if info.get("issue"):
+                    rec["issue"] = info["issue"]
+                if info.get("journal"):
+                    rec["journal"] = info["journal"]
+                if info.get("abstract") and len(info["abstract"]) > len(rec.get("abstract") or ""):
+                    rec["abstract"] = info["abstract"]
+                    rec["abstract_truncated"] = info.get("abstract_truncated", True)
+                    rec["abstract_chars"] = len(rec["abstract"])
+                rec["detail_url"] = info.get("detail_url", rec.get("wap_url", ""))
+            elif info.get("status") == "blocked":
+                detail_blocked = True
+                warnings.append("详情页触发 CNKI 安全验证，已停止后续详情请求；作者单位可能缺失。")
+    status = "partial" if detail_blocked else "ok"
+    return {
+        "command": "cnki",
+        "generated_at": _utc_now(),
+        "source": "cnki",
+        "channel": "search.cnki.com.cn（知网空间公开题录页）",
+        "query": query,
+        "field": field,
+        "filters": {"year_from": year_from, "year_to": year_to, "limit": limit, "detail": bool(detail)},
+        "status": status,
+        "total": obj.get("totalCount"),
+        "returned": len(records),
+        "records": records,
+        "warnings": warnings,
+        "notes": [
+            "仅获取题录与摘要预览；不登录、不绕过验证码、不下载全文。",
+            "遇 403/验证页立即停止；请勿连续翻页或批量调用。",
+            "作者单位仅来自可选详情页；未取得时留空，不得凭记忆补全。",
+        ],
+    }
+
+
+def search_google_scholar(
+    query: str, cfg: Config, limit: int = 10,
+    year_from: Optional[int] = None, year_to: Optional[int] = None, hl: str = "zh-CN",
+) -> Dict[str, Any]:
+    """Google Scholar 无官方 API；仅通过 SerpAPI（用户自备 key）查询。"""
+    if not cfg.serpapi_key:
+        raise SourceError("google_scholar", "https://serpapi.com/", "未配置 SERPAPI_KEY；不直接抓取 Google Scholar（会触发验证码且违反其条款）")
+    limit = min(max(int(limit), 1), 20)
+    params: Dict[str, Any] = {
+        "engine": "google_scholar", "q": query, "hl": hl, "num": limit, "api_key": cfg.serpapi_key,
+    }
+    if year_from:
+        params["as_ylo"] = int(year_from)
+    if year_to:
+        params["as_yhi"] = int(year_to)
+    url = _with_params("https://serpapi.com/search.json", params)
+    try:
+        obj = http_get_json(url, cfg, "google_scholar")
+    except SourceError as e:
+        msg = e.message.replace(cfg.serpapi_key, "***") if cfg.serpapi_key else e.message
+        raise SourceError("google_scholar", "https://serpapi.com/search.json", msg, status=e.status)
+    if isinstance(obj, dict) and obj.get("error"):
+        raise SourceError("google_scholar", "https://serpapi.com/search.json", str(obj["error"]))
+    records: List[Dict[str, Any]] = []
+    for item in (obj.get("organic_results") or [])[:limit]:
+        pub = item.get("publication_info") or {}
+        authors = [a.get("name", "").strip() for a in (pub.get("authors") or []) if isinstance(a, dict) and a.get("name")]
+        summary = cnki_clean(pub.get("summary"))
+        year = _extract_year(summary)
+        cited = 0
+        inline = item.get("inline_links") or {}
+        if isinstance(inline.get("cited_by"), dict):
+            cited = inline["cited_by"].get("total") or 0
+        records.append({
+            "source": "google_scholar",
+            "via": "serpapi",
+            "title": cnki_clean(item.get("title")),
+            "authors": authors,
+            "affiliations": [],
+            "journal": summary,
+            "year": year,
+            "abstract": cnki_clean(item.get("snippet")),
+            "abstract_kind": "snippet",
+            "abstract_truncated": True,
+            "keywords": [],
+            "doi": "",
+            "url": item.get("link") or "",
+            "cited_by": cited,
+        })
+    return {
+        "command": "scholar",
+        "generated_at": _utc_now(),
+        "source": "google_scholar",
+        "via": "serpapi",
+        "query": query,
+        "filters": {"year_from": year_from, "year_to": year_to, "limit": limit},
+        "status": "ok",
+        "count": len(records),
+        "records": records,
+        "notes": [
+            "Google Scholar 无官方 API；本命令仅使用 SerpAPI 商业接口。",
+            "结果为搜索片段（snippet），不是完整摘要；作者单位通常不提供。",
+        ],
+    }
+
+
+# ---------------------------- 题录文件导入 ----------------------------
+
+def _read_text_auto(path: Path) -> str:
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    for enc in ("utf-8-sig", "gb18030"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def _split_keywords(value: Any) -> List[str]:
+    s = str(value or "").strip()
+    if not s:
+        return []
+    parts = [x.strip() for x in re.split(r"[;；]", s) if x.strip()]
+    if len(parts) == 1 and s.count(",") >= 1 and len(s) < 120:
+        parts = [x.strip() for x in s.split(",") if x.strip()]
+    return parts
+
+
+def _split_import_authors(value: Any) -> List[str]:
+    return [x.strip() for x in re.split(r"[;；]", str(value or "")) if x.strip()]
+
+
+def _import_type(value: Any) -> str:
+    s = str(value or "").strip().lower()
+    mapping = {
+        "jour": "journal-article", "journal article": "journal-article", "article": "journal-article",
+        "conf": "conference-paper", "conference paper": "conference-paper", "conference": "conference-paper",
+        "thes": "thesis", "thesis": "thesis", "dissertation": "thesis",
+        "rprt": "report", "report": "report", "book": "book", "book section": "book-chapter",
+        "patent": "patent", "standard": "standard", "newspaper": "newspaper-article",
+    }
+    return mapping.get(s, s or "")
+
+
+def parse_ris_records(text: str) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    current: Dict[str, List[str]] = {}
+    last_tag = ""
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        m = re.match(r"^([A-Z0-9]{2})  -(?: (.*))?$", line)
+        if m:
+            tag, value = m.group(1), (m.group(2) or "").strip()
+            if tag == "ER":
+                if current:
+                    records.append({k: v for k, v in current.items()})
+                current, last_tag = {}, ""
+                continue
+            if tag == "TY" and current:
+                records.append({k: v for k, v in current.items()})
+                current = {}
+            current.setdefault(tag, []).append(value)
+            last_tag = tag
+        elif line[:1].isspace() and last_tag:
+            if current.get(last_tag):
+                current[last_tag][-1] = (current[last_tag][-1] + " " + line.strip()).strip()
+    if current:
+        records.append({k: v for k, v in current.items()})
+    return records
+
+
+def parse_tagged_records(text: str) -> List[Dict[str, Any]]:
+    """解析 EndNote / NoteExpress / CNKI / 万方导出的 %0/%A/%T/%X 标签格式。"""
+    records: List[Dict[str, Any]] = []
+    current: Dict[str, List[str]] = {}
+    last_tag = ""
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        m = re.match(r"^%([A-Za-z0-9@+])\s+(.*)$", line)
+        if m:
+            tag, value = m.group(1), m.group(2).strip()
+            if tag == "0" and current:
+                records.append({k: v for k, v in current.items()})
+                current = {}
+            current.setdefault(tag, []).append(value)
+            last_tag = tag
+        elif line[:1].isspace() and last_tag:
+            if current.get(last_tag):
+                current[last_tag][-1] = (current[last_tag][-1] + " " + line.strip()).strip()
+    if current:
+        records.append({k: v for k, v in current.items()})
+    return records
+
+
+def parse_bib_records(text: str) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for entry in parse_bib_entries(text):
+        fields = {k.lower(): v for k, v in entry.get("fields", {}).items()}
+        out.append({"type": entry.get("type", ""), "fields": fields})
+    return out
+
+
+def _normalize_import_record(raw: Dict[str, Any], fmt: str, source_file: str = "") -> Dict[str, Any]:
+    if fmt == "ris":
+        first = lambda *tags: next((raw.get(t, [""])[0] for t in tags if raw.get(t)), "")
+        authors = [a for t in ("AU", "A1") for v in raw.get(t, []) for a in _split_import_authors(v)]
+        affiliations = [a for t in ("AD",) for v in raw.get(t, []) for a in _split_import_authors(v)]
+        keywords = [k for t in ("KW",) for v in raw.get(t, []) for k in _split_keywords(v)]
+        title = first("TI", "T1")
+        journal = first("JO", "JF", "T2", "JA")
+        year = _extract_year(first("PY", "Y1"))
+        abstract = first("AB", "N2")
+        doi = norm_doi(first("DO"))
+        url = first("UR", "L2")
+        volume, issue = first("VL"), first("IS")
+        pages = "-".join(x for x in (first("SP"), first("EP")) if x)
+        rtype = _import_type(first("TY"))
+    elif fmt == "tagged":
+        first = lambda *tags: next((raw.get(t, [""])[0] for t in tags if raw.get(t)), "")
+        authors = [a for t in ("A",) for v in raw.get(t, []) for a in _split_import_authors(v)]
+        affiliations = [a for t in ("+",) for v in raw.get(t, []) for a in _split_import_authors(v)]
+        keywords = [k for t in ("K",) for v in raw.get(t, []) for k in _split_keywords(v)]
+        title = first("T")
+        journal = first("J", "B")
+        year = _extract_year(first("D"))
+        abstract = first("X")
+        doi = norm_doi(first("R"))
+        url = first("U")
+        volume, issue, pages = first("V"), first("N"), first("P")
+        rtype = _import_type(first("0"))
+    else:  # bib
+        fields = raw.get("fields", {})
+        authors = [a.strip() for a in re.split(r"\s+and\s+", fields.get("author", "")) if a.strip()]
+        affiliations = [a.strip() for a in re.split(r"[;；]", fields.get("affiliation", "") or fields.get("address", "")) if a.strip()]
+        keywords = _split_keywords(fields.get("keywords", ""))
+        title = fields.get("title", "")
+        journal = fields.get("journal", "") or fields.get("booktitle", "")
+        year = _extract_year(fields.get("year", ""))
+        abstract = fields.get("abstract", "")
+        doi = norm_doi(fields.get("doi", ""))
+        url = fields.get("url", "")
+        volume, issue, pages = fields.get("volume", ""), fields.get("number", ""), fields.get("pages", "")
+        rtype = _import_type(raw.get("type", ""))
+    title = clean_text(title)
+    return {
+        "title": title,
+        "authors": [clean_text(a) for a in authors if clean_text(a)],
+        "affiliations": [clean_text(a) for a in affiliations if clean_text(a)],
+        "journal": clean_text(journal),
+        "year": year,
+        "volume": clean_text(volume),
+        "issue": clean_text(issue),
+        "pages": clean_text(pages).replace("--", "-"),
+        "abstract": clean_text(abstract),
+        "abstract_truncated": bool(re.search(r"(\.\.\.|…)\s*$", str(abstract or ""))),
+        "keywords": [clean_text(k) for k in keywords if clean_text(k)],
+        "doi": doi,
+        "url": clean_text(url),
+        "type": rtype,
+        "language": "zh" if re.search(r"[\u4e00-\u9fff]", title) else "",
+        "source_format": fmt,
+        "source_file": source_file,
+    }
+
+
+def parse_export_file(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
+    text = _read_text_auto(path)
+    suffix = path.suffix.lower()
+    if suffix == ".bib" or re.search(r"@\s*\w+\s*\{", text):
+        return "bib", parse_bib_records(text)
+    if re.search(r"^TY  - ", text, re.M) and re.search(r"^ER  -", text, re.M):
+        return "ris", parse_ris_records(text)
+    if re.search(r"^%[0A-Z]", text, re.M):
+        return "tagged", parse_tagged_records(text)
+    if suffix in (".ris", ".enw", ".txt"):
+        # 尝试所有解析器，取记录最多的一种
+        candidates = [("ris", parse_ris_records(text)), ("tagged", parse_tagged_records(text))]
+        fmt, recs = max(candidates, key=lambda x: len(x[1]))
+        return fmt, recs
+    return "unknown", []
+
+
+def _merge_import_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    merged: Dict[Tuple[str, Optional[int]], Dict[str, Any]] = {}
+    order: List[Tuple[str, Optional[int]]] = []
+    for rec in records:
+        key = (norm_title(rec.get("title")), rec.get("year"))
+        if key not in merged:
+            merged[key] = dict(rec)
+            order.append(key)
+            continue
+        cur = merged[key]
+        for field in ("abstract", "journal", "doi", "url", "volume", "issue", "pages"):
+            if not cur.get(field) and rec.get(field):
+                cur[field] = rec[field]
+        for field in ("authors", "affiliations", "keywords"):
+            if len(rec.get(field) or []) > len(cur.get(field) or []):
+                cur[field] = rec[field]
+    return [merged[k] for k in order]
+
+
+def cmd_cnki(args: argparse.Namespace, cfg: Config) -> int:
+    try:
+        payload = cnki_search(
+            args.query, cfg, field=args.field, limit=args.limit,
+            year_from=args.year_from, year_to=args.year_to,
+            detail=args.detail, detail_limit=args.detail_limit,
+        )
+    except SourceError as e:
+        status = "blocked" if e.status in (403, 429, 503) else "unavailable"
+        payload = {
+            "command": "cnki", "generated_at": _utc_now(), "source": "cnki",
+            "query": args.query, "status": status, "error": e.message,
+            "records": [], "warnings": ["未获取到题录；不要用记忆补全，改用人工检索或其他来源。"],
+        }
+        _write_out(payload, args.out)
+        _print_json(payload)
+        return 2
+    _write_out(payload, args.out)
+    _print_json(payload)
+    return 0
+
+
+def cmd_scholar(args: argparse.Namespace, cfg: Config) -> int:
+    try:
+        payload = search_google_scholar(
+            args.query, cfg, limit=args.limit,
+            year_from=args.year_from, year_to=args.year_to, hl=args.hl,
+        )
+    except SourceError as e:
+        payload = {
+            "command": "scholar", "generated_at": _utc_now(), "source": "google_scholar",
+            "query": args.query, "status": "unavailable" if not cfg.serpapi_key else "error",
+            "error": e.message, "records": [],
+            "notes": ["未配置 SERPAPI_KEY 时请使用 search（OpenAlex/Crossref）或人工检索。"],
+        }
+        _write_out(payload, args.out)
+        _print_json(payload)
+        return 2
+    _write_out(payload, args.out)
+    _print_json(payload)
+    return 0
+
+
+def cmd_import(args: argparse.Namespace, cfg: Config) -> int:
+    files: List[Dict[str, Any]] = []
+    records: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    for name in args.files:
+        path = Path(name).expanduser()
+        if not path.is_file():
+            warnings.append(f"文件不存在: {path}")
+            continue
+        try:
+            fmt, raw_records = parse_export_file(path)
+        except Exception as e:
+            warnings.append(f"解析失败 {path}: {type(e).__name__}: {e}")
+            continue
+        normalized = [_normalize_import_record(r, fmt, str(path)) for r in raw_records]
+        normalized = [r for r in normalized if r.get("title")]
+        files.append({"path": str(path), "format": fmt, "records": len(normalized)})
+        records.extend(normalized)
+    merged = _merge_import_records(records)
+    payload = {
+        "command": "import", "generated_at": _utc_now(),
+        "files": files, "count": len(merged), "records": merged, "warnings": warnings,
+        "notes": [
+            "支持 RIS、EndNote/NoteExpress 的 %0/%A/%T/%X 标签格式与 BibTeX。",
+            "字段以导出文件为准；缺失的作者单位/摘要留空，不得凭记忆补全。",
+            "导入后仍需用 DOI/出版社页面核实题录，再写入 evidence-matrix.md。",
+        ],
+    }
+    _write_out(payload, args.out)
+    _print_json(payload)
+    return 0 if merged else 2
+
+
+# ---------------------------------------------------------------------------
 # 连通性探测与命令行入口
 # ---------------------------------------------------------------------------
 
@@ -1311,7 +1978,24 @@ def cmd_download(args: argparse.Namespace, cfg: Config) -> int:
 
 
 def cmd_sources(args: argparse.Namespace, cfg: Config) -> int:
-    payload = {"command": "sources", "generated_at": _utc_now(), "config": cfg.summary(), "probes": probe_sources(cfg)}
+    payload = {
+        "command": "sources", "generated_at": _utc_now(), "config": cfg.summary(),
+        "probes": probe_sources(cfg),
+        "optional_channels": {
+            "cnki": {
+                "status": "on-demand",
+                "note": "知网空间公开题录页；单次最多 20 条、遇 403/验证即停，不获取全文。",
+            },
+            "wanfang": {
+                "status": "manual_import",
+                "note": "无公开题录 API 且有人机验证；请在浏览器检索后导出 RIS/EndNote，再用 import 子命令。",
+            },
+            "google_scholar": {
+                "status": "configured" if cfg.serpapi_key else "not configured",
+                "note": "仅支持 SerpAPI（SERPAPI_KEY）；不直接抓取 Google Scholar。",
+            },
+        },
+    }
     _write_out(payload, getattr(args, "out", None))
     _print_json(payload)
     return 0
@@ -1357,6 +2041,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--name", default=None, help="文件名（不含扩展名，建议用 citation key）")
     p.add_argument("--force", action="store_true", help="覆盖已存在的同名文件")
     p.set_defaults(handler=cmd_download)
+
+    p = sub.add_parser("cnki", help="CNKI 知网空间公开题录查询（仅题录/摘要预览，低频）")
+    p.add_argument("query", help="检索词")
+    p.add_argument("--field", default="theme", choices=["theme", "title", "keyword", "author", "journal", "abstract", "affiliation", "all"], help="检索字段（默认主题；all=全文）")
+    p.add_argument("-n", "--limit", type=int, default=10, help="返回条数（最多 20，默认 10）")
+    p.add_argument("--year-from", type=int, default=None, help="起始年份（含）")
+    p.add_argument("--year-to", type=int, default=None, help="结束年份（含）")
+    p.add_argument("--detail", action="store_true", help="额外读取手机知网详情页补作者单位（可能触发验证）")
+    p.add_argument("--detail-limit", type=int, default=3, help="最多补几条详情（默认 3）")
+    p.add_argument("-o", "--out", default=None, help="同时把 JSON 写入文件")
+    p.set_defaults(handler=cmd_cnki)
+
+    p = sub.add_parser("scholar", help="Google Scholar 检索（仅 SerpAPI，需要 SERPAPI_KEY）")
+    p.add_argument("query", help="检索词")
+    p.add_argument("-n", "--limit", type=int, default=10, help="返回条数（最多 20，默认 10）")
+    p.add_argument("--year-from", type=int, default=None, help="起始年份（含）")
+    p.add_argument("--year-to", type=int, default=None, help="结束年份（含）")
+    p.add_argument("--hl", default="zh-CN", help="界面语言（默认 zh-CN）")
+    p.add_argument("-o", "--out", default=None, help="同时把 JSON 写入文件")
+    p.set_defaults(handler=cmd_scholar)
+
+    p = sub.add_parser("import", help="导入 CNKI/万方/Google Scholar 导出的 RIS/EndNote/BibTeX 题录")
+    p.add_argument("files", nargs="+", help="一个或多个导出文件（.ris/.enw/.txt/.bib）")
+    p.add_argument("-o", "--out", default=None, help="同时把 JSON 写入文件")
+    p.set_defaults(handler=cmd_import)
 
     p = sub.add_parser("sources", help="显示配置并探测各来源连通性")
     p.add_argument("-o", "--out", default=None, help="同时把 JSON 写入文件")

@@ -23,7 +23,7 @@ description: 综述论文（叙述性/系统性/范围/文献计量等）的选�
 | `templates/03_outline.md` | 阶段 3 大纲定稿 |
 | `templates/evidence-matrix.md` | 阶段 4 证据矩阵 |
 | `scripts/check_refs.py` | 校对引用时运行：检查 `[@key]` 与 `references.bib` / 证据矩阵的一致性；加 `--online` 可联网核验 BibTeX 的 DOI 元数据 |
-| `scripts/lit_fetch.py` | 阶段 4 检索与核验：多源检索、DOI 逐字段核验、合法 OA 全文定位与下载（见 `references/search-and-screening.md` §1.6） |
+| `scripts/lit_fetch.py` | 阶段 4 检索与核验：多源检索、DOI 逐字段核验、合法 OA 全文定位与下载、CNKI 公开题录低频查询、导出题录导入、可选 SerpAPI 查 Google Scholar（见 `references/search-and-screening.md` §1.6） |
 | `scripts/test_lit_fetch.py` | `lit_fetch.py` 的离线单元测试（不联网） |
 
 ## 全流程速览
