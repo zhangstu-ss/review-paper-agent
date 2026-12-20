@@ -1588,9 +1588,11 @@ def _import_type(value: Any) -> str:
     mapping = {
         "jour": "journal-article", "journal article": "journal-article", "article": "journal-article",
         "conf": "conference-paper", "conference paper": "conference-paper", "conference": "conference-paper",
+        "conference proceedings": "conference-paper",
         "thes": "thesis", "thesis": "thesis", "dissertation": "thesis",
         "rprt": "report", "report": "report", "book": "book", "book section": "book-chapter",
-        "patent": "patent", "standard": "standard", "newspaper": "newspaper-article",
+        "patent": "patent", "standard": "standard",
+        "newspaper": "newspaper-article", "newspaper article": "newspaper-article",
     }
     return mapping.get(s, s or "")
 
@@ -1647,6 +1649,30 @@ def parse_tagged_records(text: str) -> List[Dict[str, Any]]:
     return records
 
 
+def parse_noteexpress_records(text: str) -> List[Dict[str, Any]]:
+    """解析 NoteExpress / CNKI“NoteExpress”导出的 {Field}: value 大括号标签格式。"""
+    records: List[Dict[str, Any]] = []
+    current: Dict[str, List[str]] = {}
+    last_tag = ""
+    for line in (text or "").splitlines():
+        if not line.strip():
+            continue
+        m = re.match(r"^\{([^{}]+)\}\s*[:：]\s*(.*)$", line)
+        if m:
+            tag, value = m.group(1).strip(), m.group(2).strip()
+            if tag.lower() == "reference type" and current:
+                records.append({k: v for k, v in current.items()})
+                current = {}
+            current.setdefault(tag, []).append(value)
+            last_tag = tag
+        elif line[:1].isspace() and last_tag:
+            if current.get(last_tag):
+                current[last_tag][-1] = (current[last_tag][-1] + " " + line.strip()).strip()
+    if current:
+        records.append({k: v for k, v in current.items()})
+    return records
+
+
 def parse_bib_records(text: str) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for entry in parse_bib_entries(text):
@@ -1683,6 +1709,34 @@ def _normalize_import_record(raw: Dict[str, Any], fmt: str, source_file: str = "
         url = first("U")
         volume, issue, pages = first("V"), first("N"), first("P")
         rtype = _import_type(first("0"))
+    elif fmt == "noteexpress":
+        lower = {str(k).lower(): v for k, v in raw.items()}
+
+        def first(*tags: str) -> str:
+            for t in tags:
+                vals = lower.get(t.lower())
+                if vals and str(vals[0]).strip():
+                    return str(vals[0])
+            return ""
+
+        def collect(*tags: str, splitter: Callable[[Any], List[str]] = _split_import_authors) -> List[str]:
+            out: List[str] = []
+            for t in tags:
+                for v in lower.get(t.lower(), []):
+                    out.extend(splitter(v))
+            return out
+
+        authors = collect("Author", "Authors", "作者")
+        affiliations = collect("Author Address", "Affiliation", "Address", "作者单位", "单位")
+        keywords = collect("Keywords", "Keyword", "关键词", splitter=_split_keywords)
+        title = first("Title", "题名", "标题")
+        journal = first("Journal", "Source", "刊名", "来源")
+        year = _extract_year(first("Year", "Date", "年"))
+        abstract = first("Abstract", "摘要")
+        doi = norm_doi(first("DOI"))
+        url = first("URL", "Link", "链接")
+        volume, issue, pages = first("Volume", "卷"), first("Issue", "期"), first("Pages", "页码")
+        rtype = _import_type(first("Reference Type", "文献类型"))
     else:  # bib
         fields = raw.get("fields", {})
         authors = [a.strip() for a in re.split(r"\s+and\s+", fields.get("author", "")) if a.strip()]
@@ -1719,17 +1773,24 @@ def _normalize_import_record(raw: Dict[str, Any], fmt: str, source_file: str = "
 
 
 def parse_export_file(path: Path) -> Tuple[str, List[Dict[str, Any]]]:
+    """自动识别导出题录格式：bib / ris / noteexpress / tagged。"""
     text = _read_text_auto(path)
     suffix = path.suffix.lower()
     if suffix == ".bib" or re.search(r"@\s*\w+\s*\{", text):
         return "bib", parse_bib_records(text)
     if re.search(r"^TY  - ", text, re.M) and re.search(r"^ER  -", text, re.M):
         return "ris", parse_ris_records(text)
+    if re.search(r"^\{\s*(?:Reference Type|Title|Author|Journal)\s*\}\s*[:：]", text, re.M | re.I):
+        return "noteexpress", parse_noteexpress_records(text)
     if re.search(r"^%[0A-Z]", text, re.M):
         return "tagged", parse_tagged_records(text)
     if suffix in (".ris", ".enw", ".txt"):
         # 尝试所有解析器，取记录最多的一种
-        candidates = [("ris", parse_ris_records(text)), ("tagged", parse_tagged_records(text))]
+        candidates = [
+            ("ris", parse_ris_records(text)),
+            ("tagged", parse_tagged_records(text)),
+            ("noteexpress", parse_noteexpress_records(text)),
+        ]
         fmt, recs = max(candidates, key=lambda x: len(x[1]))
         return fmt, recs
     return "unknown", []
@@ -1820,7 +1881,7 @@ def cmd_import(args: argparse.Namespace, cfg: Config) -> int:
         "command": "import", "generated_at": _utc_now(),
         "files": files, "count": len(merged), "records": merged, "warnings": warnings,
         "notes": [
-            "支持 RIS、EndNote/NoteExpress 的 %0/%A/%T/%X 标签格式与 BibTeX。",
+            "支持 RIS、EndNote 的 %0/%A/%T/%X 标签格式、NoteExpress/CNKI 的 {Reference Type}: 大括号标签格式与 BibTeX。",
             "字段以导出文件为准；缺失的作者单位/摘要留空，不得凭记忆补全。",
             "导入后仍需用 DOI/出版社页面核实题录，再写入 evidence-matrix.md。",
         ],
@@ -2062,7 +2123,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--out", default=None, help="同时把 JSON 写入文件")
     p.set_defaults(handler=cmd_scholar)
 
-    p = sub.add_parser("import", help="导入 CNKI/万方/Google Scholar 导出的 RIS/EndNote/BibTeX 题录")
+    p = sub.add_parser("import", help="导入 CNKI/万方/Google Scholar 导出的 RIS/EndNote/NoteExpress/BibTeX 题录")
     p.add_argument("files", nargs="+", help="一个或多个导出文件（.ris/.enw/.txt/.bib）")
     p.add_argument("-o", "--out", default=None, help="同时把 JSON 写入文件")
     p.set_defaults(handler=cmd_import)

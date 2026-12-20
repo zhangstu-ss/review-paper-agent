@@ -620,6 +620,27 @@ class ImportTests(unittest.TestCase):
         " year = {2024},\n number = {3},\n pages = {5--15},\n keywords = {钎料; 综述},\n"
         " abstract = {示例摘要三。},\n doi = {10.1000/example.3}\n}\n"
     )
+    NOTE_EXPRESS = (
+        "{Reference Type}: Journal Article\n"
+        "{Title}: 示例题名四\n"
+        "{Author}: 陈修凯; 陶军\n"
+        "{Author Address}: 哈尔滨工业大学材料科学与工程学院\n"
+        "{Journal}: 航空材料学报\n"
+        "{Year}: 2026\n"
+        "{Volume}: 46\n"
+        "{Issue}: 3\n"
+        "{Pages}: 25-34\n"
+        "{Keywords}: 钎料; 高温合金; 界面组织\n"
+        "{Abstract}: 示例摘要四：研究了钎料对界面组织的影响。\n"
+        "{DOI}: 10.1000/example.4\n"
+        "{URL}: https://example.org/article/4\n"
+        "\n"
+        "{Reference Type}: Journal Article\n"
+        "{Title}: 示例题名五\n"
+        "{Author}: 李四\n"
+        "{Journal}: 焊接学报\n"
+        "{Year}: 2025\n"
+    )
 
     def test_parse_ris(self):
         raws = lf.parse_ris_records(self.RIS)
@@ -685,6 +706,45 @@ class ImportTests(unittest.TestCase):
             fmt, recs = lf.parse_export_file(p)
             self.assertEqual(fmt, "bib")
             self.assertEqual(len(recs), 1)
+
+    def test_parse_noteexpress(self):
+        raws = lf.parse_noteexpress_records(self.NOTE_EXPRESS)
+        self.assertEqual(len(raws), 2)
+        r = lf._normalize_import_record(raws[0], "noteexpress", "a.txt")
+        self.assertEqual(r["title"], "示例题名四")
+        self.assertEqual(r["authors"], ["陈修凯", "陶军"])
+        self.assertEqual(r["affiliations"], ["哈尔滨工业大学材料科学与工程学院"])
+        self.assertEqual(r["journal"], "航空材料学报")
+        self.assertEqual(r["year"], 2026)
+        self.assertEqual(r["volume"], "46")
+        self.assertEqual(r["issue"], "3")
+        self.assertEqual(r["pages"], "25-34")
+        self.assertEqual(r["keywords"], ["钎料", "高温合金", "界面组织"])
+        self.assertIn("界面组织", r["abstract"])
+        self.assertEqual(r["doi"], "10.1000/example.4")
+        self.assertEqual(r["url"], "https://example.org/article/4")
+        self.assertEqual(r["type"], "journal-article")
+        r2 = lf._normalize_import_record(raws[1], "noteexpress", "a.txt")
+        self.assertEqual(r2["title"], "示例题名五")
+        self.assertEqual(r2["journal"], "焊接学报")
+        self.assertEqual(r2["year"], 2025)
+        self.assertEqual(r2["authors"], ["李四"])
+
+    def test_import_noteexpress_detect_and_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "cnki-noteexpress.txt"
+            p.write_bytes(self.NOTE_EXPRESS.encode("gb18030"))
+            fmt, recs = lf.parse_export_file(p)
+            self.assertEqual(fmt, "noteexpress")
+            self.assertEqual(len(recs), 2)
+            out = Path(td) / "out.json"
+            with redirect_stdout(io.StringIO()):
+                code = lf.main(["import", str(p), "-o", str(out)])
+            self.assertEqual(code, 0)
+            data = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual(data["files"][0]["format"], "noteexpress")
+            self.assertEqual(data["count"], 2)
+            self.assertEqual(data["records"][0]["affiliations"], ["哈尔滨工业大学材料科学与工程学院"])
 
 
 if __name__ == "__main__":

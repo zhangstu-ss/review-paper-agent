@@ -163,7 +163,7 @@ python .opencode/skills/review-paper/scripts/lit_fetch.py cnki "高温合金钎�
 #    可选 --detail 读取手机知网详情页补作者单位（易触发安全验证；遇验证立即停止）
 python .opencode/skills/review-paper/scripts/lit_fetch.py cnki "航空材料学报" --field journal --year-from 2024 -n 5 --detail
 
-# 5. 导入人工从 CNKI / 万方 / Google Scholar 导出的题录（RIS / EndNote / BibTeX，自动识别编码）
+# 5. 导入人工从 CNKI / 万方 / Google Scholar 导出的题录（RIS / EndNote / NoteExpress / BibTeX，自动识别编码）
 python .opencode/skills/review-paper/scripts/lit_fetch.py import cnki-export.txt wanfang-export.ris scholar-export.bib -o 04_literature/search-runs/import.json
 
 # 6. Google Scholar：仅经 SerpAPI（需自备 SERPAPI_KEY；未配置时返回 unavailable）
@@ -184,10 +184,10 @@ python .opencode/skills/review-paper/scripts/lit_fetch.py sources
 | 渠道 | 现状 | `lit_fetch.py` 的做法 |
 | --- | --- | --- |
 | CNKI（知网） | 无开放 API；知网空间公开题录页可低频访问但限流严格，摘要仅约 128 字预览；手机知网详情页短时多次请求即跳安全验证 | `cnki` 子命令：单次只发 1 次检索请求、最多 20 条，不做翻页/批量；`--detail` 逐条间隔 ≥10 秒，遇 403/验证页立即停止并标 `blocked`。只拿到题录+摘要片段；作者单位常缺失 |
-| 万方 | 前端为 SPA，接口为人机验证保护，无合规公开 API | 不自动抓取。人工在浏览器检索后导出 RIS/EndNote，再用 `import` 解析（含作者单位 `%+`/`AD`、摘要、关键词、DOI） |
+| 万方 | 前端为 SPA，接口为人机验证保护，无合规公开 API | 不自动抓取。人工在浏览器检索后导出 RIS / EndNote / NoteExpress，再用 `import` 解析（含作者单位 `%+`/`{Author Address}`/`AD`、摘要、关键词、DOI） |
 | Google Scholar | 无官方 API，自动访问跳验证码且违反其服务条款 | 不直接抓取。配置 `SERPAPI_KEY` 时用 `scholar` 子命令（SerpAPI，返回题名/作者/来源/年份/片段/被引）；否则人工导出 BibTeX 用 `import`，或改用 `search`（OpenAlex/Crossref） |
 
-`cnki` 输出字段：`title`、`authors`、`journal`、`date`/`year`/`issue`、`keywords`、`abstract`（标 `abstract_truncated`，摘要片段不能作为数据提取依据）、`cnki_id`、`db_type`、`url`；加 `--detail` 时补 `affiliations`（作者单位）。`import` 自动识别 RIS、EndNote/NoteExpress `%0/%A/%T/%X` 标签格式与 BibTeX，支持 UTF-8/GB18030/UTF-16 编码，按“题名+年份”合并去重。`--field` 可选 `theme`（主题，默认）/`title`/`keyword`/`author`/`journal`/`abstract`/`affiliation`/`all`（全文）。
+`cnki` 输出字段：`title`、`authors`、`journal`、`date`/`year`/`issue`、`keywords`、`abstract`（标 `abstract_truncated`，摘要片段不能作为数据提取依据）、`cnki_id`、`db_type`、`url`；加 `--detail` 时补 `affiliations`（作者单位）。`import` 自动识别 RIS、EndNote `%0/%A/%T/%X` 标签格式、NoteExpress/CNKI `{Reference Type}: ...` 大括号标签格式与 BibTeX，支持 UTF-8/GB18030/UTF-16 编码，按“题名+年份”合并去重。`--field` 可选 `theme`（主题，默认）/`title`/`keyword`/`author`/`journal`/`abstract`/`affiliation`/`all`（全文）。
 
 `verify` 输出状态：
 
@@ -253,7 +253,7 @@ python .opencode/skills/review-paper/scripts/test_lit_fetch.py
 - **禁止**：Sci-Hub 及镜像、绕过付费墙/验证码/登录、批量抓取或翻页爬取 CNKI/万方/维普/Google Scholar。
 - 中文商业库的可行边界：
   - CNKI：可用 `lit_fetch.py cnki` 低频按需查询公开题录（标题/作者/期刊/关键词/摘要片段，单次 ≤20 条，不翻页、不下载全文）；`--detail` 补作者单位时若遇安全验证页，脚本立即停止并标 `blocked`，**不要**反复重试、不要用无头浏览器/打码绕过；完整摘要与全文请人工通过机构订阅获取。
-  - 万方、维普：没有合规自动化接口，请人工检索后导出 RIS/EndNote/BibTeX，再用 `lit_fetch.py import` 解析；或人工录入 `04_literature/search-log.md`。
+  - 万方、维普：没有合规自动化接口，请人工检索后导出 RIS/EndNote/NoteExpress/BibTeX，再用 `lit_fetch.py import` 解析；或人工录入 `04_literature/search-log.md`。
   - Google Scholar：不直接抓取（会触发验证码且违反其服务条款）；仅在自备 `SERPAPI_KEY` 时经 SerpAPI 查询，否则人工导出 BibTeX 后 `import`，或改用 `search`（OpenAlex/Crossref）。
   - CNKI 摘要预览通常在约 128 字处截断，作者单位常缺失：`abstract_truncated: true` 的内容不得当作完整摘要用于数据提取，引用具体数据/性能指标必须回原文核实；缺失字段标 `[待核实]`，不得凭记忆补全。
 - 下载的 PDF 与来源记录保存在本地 `04_literature/fulltext/`（已在 `.gitignore` 中忽略），不要提交到本仓库。

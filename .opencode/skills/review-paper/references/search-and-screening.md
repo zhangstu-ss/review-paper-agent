@@ -85,7 +85,7 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 | `download` | **仅**下载 OA 来源给出的 PDF，校验 `%PDF-` 文件头并写入 `.source.json` | `... download 10.xxxx/yyy -o 04_literature/fulltext --name zhang2024brazing` |
 | `cnki` | 低频查询 CNKI 知网空间公开题录（标题/作者/期刊/年份/期/关键词/摘要预览）；`--detail` 补作者单位与关键词 | `... cnki "高温合金钎料" --field title -n 10 -o 04_literature/search-runs/cnki-1.json`；`... cnki "航空材料学报" --field journal --year-from 2024 -n 5 --detail` |
 | `scholar` | 经 SerpAPI 查询 Google Scholar（需 `SERPAPI_KEY`；无 key 返回 `unavailable`） | `... scholar "brazing superalloy" -n 10 --year-from 2020` |
-| `import` | 解析人工导出的 RIS / EndNote / BibTeX 题录（CNKI、万方、Google Scholar、NoteExpress 等），自动识别编码并合并去重 | `... import cnki.txt wanfang.ris -o 04_literature/search-runs/import.json` |
+| `import` | 解析人工导出的 RIS / EndNote / NoteExpress / BibTeX 题录（CNKI、万方、Google Scholar、NoteExpress 等），自动识别编码并合并去重 | `... import cnki.txt wanfang.ris -o 04_literature/search-runs/import.json` |
 | `sources` | 显示当前配置并探测各来源连通性（含可选中文渠道状态） | `... sources` |
 
 **中文学术渠道的边界与用法**（2026-12-20 实测，务必如实告知用户）：
@@ -93,7 +93,7 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 | 渠道 | 能拿到什么 | 限制与正确做法 |
 | --- | --- | --- |
 | CNKI（`cnki` 子命令） | 题名、作者、期刊、日期/年/期、关键词、约 128 字摘要预览、CNKI 文献号、类型；加 `--detail` 可补作者单位（`affiliations`）与关键词 | 知网空间 `search.cnki.com.cn` 公开题录页，无开放 API；连续请求 4–5 次即超时或 403，手机知网详情页短时多次请求跳安全验证。脚本单次 CLI 只发 1 次检索请求、最多 20 条、不翻页；`--detail` 默认最多 3 条、间隔 ≥10 秒，遇 403/验证页立即停止（`detail_status: blocked`，后续条目 `skipped_blocked`）。**不得**重跑轰炸、不得用无头浏览器/打码/换 IP 绕过；完整摘要与全文走机构订阅人工获取。摘要预览必标 `abstract_truncated`，只能用于初筛，不能当完整摘要提取数据；未取得作者单位就留空并标 `[待核实]` |
-| 万方 / 维普（`import` 子命令） | 人工检索后导出文件中的题名、作者、单位（`%+`/`AD`）、期刊、年卷期页、摘要、关键词、DOI、URL | 万方为 SPA + `anti-climb` 人机验证，维普同样无合规公开 API；**不自动抓取**。请作者在浏览器检索后导出 RIS / EndNote / NoteExpress / BibTeX（CNKI 也可用其“导出与分析”），保存为 `.ris`/`.enw`/`.txt`/`.bib` 后运行 `import`；脚本支持 UTF-8/GB18030/UTF-16，按“题名+年份”合并，空字段互补 |
+| 万方 / 维普（`import` 子命令） | 人工检索后导出文件中的题名、作者、单位（`%+`/`{Author Address}`/`AD`）、期刊、年卷期页、摘要、关键词、DOI、URL | 万方为 SPA + `anti-climb` 人机验证，维普同样无合规公开 API；**不自动抓取**。请作者在浏览器检索后导出 RIS / EndNote / NoteExpress / BibTeX（CNKI 也可用其“导出与分析”），保存为 `.ris`/`.enw`/`.txt`/`.bib` 后运行 `import`；脚本识别 RIS、EndNote `%0/%A/%T/%X` 标签、NoteExpress `{Reference Type}: ...` 大括号标签与 BibTeX，支持 UTF-8/GB18030/UTF-16，按“题名+年份”合并，空字段互补 |
 | Google Scholar（`scholar` 子命令 / `import`） | SerpAPI 返回题名、作者、来源（刊名/年份）、摘要片段（snippet）、被引数、链接 | Google Scholar 无官方 API，直接请求会跳 `/sorry` 验证码且违反其服务条款；**不直接抓取**。仅在自备 `SERPAPI_KEY` 时用 `scholar`（结果为片段，非完整摘要，通常无作者单位与 DOI）；否则人工导出 BibTeX 后 `import`，或改用 `search`（OpenAlex/Crossref） |
 
 `cnki` 的 `--field` 可取 `theme`（主题，默认）、`title`（篇名）、`keyword`（关键词）、`author`（作者）、`journal`（刊名/来源）、`abstract`（摘要）、`affiliation`（单位）、`all`（全文）；`--year-from/--year-to` 限定出版时间。`cnki` 退出码：0 = 成功（含空结果/部分详情被拦截，看 `status`: `ok`/`partial`），2 = 被限流/验证拦截或请求失败（看 `status`: `blocked`/`unavailable` 与 `error`）。`scholar` 退出码：0 = 成功，2 = 未配置 key 或请求失败。`import` 退出码：0 = 至少解析出 1 条，2 = 无记录或文件不可读。

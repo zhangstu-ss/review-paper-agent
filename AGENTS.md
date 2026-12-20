@@ -37,7 +37,7 @@
 - **严禁编造**文献、作者、年份、期刊、DOI、数据或引文原句。元数据以 DOI / Crossref / 出版社页面为准。
 - 区分"文献所述"与"作者推论"；推论用"这表明/提示/可能"等措辞显式标出。
 - 引用数据、样本量、性能指标时必须与证据矩阵一致，并在首次出现处给出出处。
-- 文献检索、元数据核验与全文获取优先使用 `review-paper` 技能自带的 `lit_fetch.py`（用法见 `references/search-and-screening.md` §1.6）。全文只从开放获取（OA）链接或作者所在机构订阅（人工）获取，**不得**使用 Sci-Hub、绕过付费墙/登录/验证码或批量抓取。中文文献：`lit_fetch.py cnki` 可低频按需查询知网空间公开题录（仅标题/作者/期刊/关键词/摘要片段，单次 ≤20 条，遇 403/验证码立即停止，不翻页、不下载全文）；万方与未配置 key 的 Google Scholar 不自动抓取，人工检索后导出 RIS/EndNote/BibTeX 再用 `lit_fetch.py import` 解析；Google Scholar 仅在自备 `SERPAPI_KEY` 时经 SerpAPI 查询。工具失败或未找到合法 OA 时如实记录，不得用记忆补全。
+- 文献检索、元数据核验与全文获取优先使用 `review-paper` 技能自带的 `lit_fetch.py`（用法见 `references/search-and-screening.md` §1.6）。全文只从开放获取（OA）链接或作者所在机构订阅（人工）获取，**不得**使用 Sci-Hub、绕过付费墙/登录/验证码或批量抓取。中文文献：`lit_fetch.py cnki` 可低频按需查询知网空间公开题录（仅标题/作者/期刊/关键词/摘要片段，单次 ≤20 条，遇 403/验证码立即停止，不翻页、不下载全文）；万方与未配置 key 的 Google Scholar 不自动抓取，人工检索后导出 RIS/EndNote/NoteExpress/BibTeX 再用 `lit_fetch.py import` 解析；Google Scholar 仅在自备 `SERPAPI_KEY` 时经 SerpAPI 查询。工具失败或未找到合法 OA 时如实记录，不得用记忆补全。
 
 ## 写作语言
 

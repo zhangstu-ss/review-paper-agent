@@ -26,10 +26,10 @@ permissions:
   核对题名、作者、年份、期刊/会议。
 - 检索受阻（需要登录、付费墙、无结果、工具不可用）时如实报告，不要用记忆填补。
 - 检索、核验与全文获取按以下优先级选渠道：
-  1. **`lit_fetch.py`（随 `review-paper` 技能提供，仅标准库）**：`search` 多源检索、`verify` 按 DOI 逐字段核验、`oa` 查询开放获取位置、`download` 仅下载合法 OA PDF、`cnki` 低频查询 CNKI 公开题录（仅标题/作者/期刊/关键词/约 128 字摘要片段，单次最多 20 条，不翻页、不下载全文；`--detail` 补作者单位，遇 403/安全验证立即停止）、`import` 解析人工从 CNKI/万方/Google Scholar 导出的 RIS/EndNote/BibTeX 题录、`scholar` 仅在配置 `SERPAPI_KEY` 时经 SerpAPI 查 Google Scholar（命令见 `references/search-and-screening.md` §1.6）。
+  1. **`lit_fetch.py`（随 `review-paper` 技能提供，仅标准库）**：`search` 多源检索、`verify` 按 DOI 逐字段核验、`oa` 查询开放获取位置、`download` 仅下载合法 OA PDF、`cnki` 低频查询 CNKI 公开题录（仅标题/作者/期刊/关键词/约 128 字摘要片段，单次最多 20 条，不翻页、不下载全文；`--detail` 补作者单位，遇 403/安全验证立即停止）、`import` 解析人工从 CNKI/万方/Google Scholar 导出的 RIS/EndNote/NoteExpress/BibTeX 题录、`scholar` 仅在配置 `SERPAPI_KEY` 时经 SerpAPI 查 Google Scholar（命令见 `references/search-and-screening.md` §1.6）。
   2. **已启用的 MCP**（用户去掉 `opencode.json` 中的 `disabled` 后可用）：`academic-search` 用于交叉核验与 BibTeX 导出；`paper-search` 用于补漏检索与 OA 全文。**禁止**使用 Sci-Hub 回退或 `--use-scihub`。
   3. **`websearch` / `webfetch`**：降级手段与出版社页面核验。
-  4. **人工渠道**：万方、维普、CNKI/万方全文、机构订阅全文——由作者人工检索获取；万方/维普/Google Scholar 检索结果可在浏览器导出 RIS/EndNote/BibTeX 后交给 `lit_fetch.py import`。不自动抓取万方/维普，不直接抓取 Google Scholar（无 `SERPAPI_KEY` 时），不绕过付费墙、登录或验证码。
+  4. **人工渠道**：万方、维普、CNKI/万方全文、机构订阅全文——由作者人工检索获取；万方/维普/Google Scholar 检索结果可在浏览器导出 RIS/EndNote/NoteExpress/BibTeX 后交给 `lit_fetch.py import`。不自动抓取万方/维普，不直接抓取 Google Scholar（无 `SERPAPI_KEY` 时），不绕过付费墙、登录或验证码。
 - 工具返回 `mismatch` / `not_found` / `manual_needed` / `unavailable` 时，如实写入证据矩阵或备注；不得为"通过"而改动期望字段或隐瞒来源失败。
 - OA 全文保存到 `04_literature/fulltext/<citation-key>.pdf`，同目录保留 `<citation-key>.source.json`（来源、许可、SHA-256）；只拿到摘要时写 `[仅摘要]`，不要推测原文细节。
 
