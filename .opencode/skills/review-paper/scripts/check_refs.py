@@ -19,8 +19,12 @@
     --bib PATH      BibTeX 文件路径
     --matrix PATH   证据矩阵路径
     --no-words      不做字数统计
+    --online        联网用 lit_fetch.py 逐条核验 references.bib 中带 DOI 的条目
+                    （题名/首位作者/年份/期刊；需联网，耗时约每条约 1–2 秒）
+    --mailto EMAIL  在线核验使用的联系邮箱（默认读环境变量 LIT_MAILTO）
 
-退出码: 0 = 未发现未定义引用；1 = 存在未定义引用（硬伤）。
+退出码: 0 = 未发现未定义引用（且 --online 时全部 verified）；
+        1 = 存在未定义引用，或存在需要人工复核的 DOI 条目。
 """
 from __future__ import annotations
 
@@ -139,6 +143,52 @@ def count_words(text: str):
     return cjk + words, cjk, words
 
 
+ONLINE_FLAGGED = ("mismatch", "manual_needed", "not_found", "unavailable")
+
+
+def run_online_check(bib_path: Path, mailto=None):
+    """用同目录的 lit_fetch.py 逐条核验 BibTeX 的 DOI 元数据。返回 counts 或 None（无法执行）。"""
+    if not bib_path.exists():
+        print("  [跳过] 未找到 BibTeX 文件。")
+        return None
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import lit_fetch  # type: ignore
+    except Exception as e:  # pragma: no cover - 环境缺脚本时的降级提示
+        print(f"  [错误] 无法加载 lit_fetch.py: {e}")
+        return None
+    cfg = lit_fetch.Config.from_env(mailto=mailto) if mailto else lit_fetch.Config.from_env()
+    res = lit_fetch.verify_bib_text(read_text(bib_path), cfg, source_name=str(bib_path))
+    summary = res["summary"]
+    counts = summary.get("counts") or {}
+    items = res.get("items") or []
+    print(f"  核验条目: {summary.get('total', 0)}（需联网，逐条回查 Crossref + OpenAlex）")
+    if not cfg.mailto:
+        print("  提示: 未设置 LIT_MAILTO 邮箱；Crossref 可能限流，建议设置后重试。")
+    order = ["verified", "mismatch", "manual_needed", "not_found", "unavailable", "missing_doi"]
+    parts = [f"{k} {counts[k]}" for k in order if counts.get(k)]
+    print("  结果:", "，".join(parts) if parts else "（无条目）")
+    issues = [it for it in items if it.get("status") not in ("verified", "missing_doi")]
+    if issues:
+        print("  需人工复核:")
+        for it in issues[:30]:
+            detail = []
+            for k, v in (it.get("issues") or {}).items():
+                if isinstance(v, dict) and v.get("status") == "mismatch":
+                    detail.append(k)
+                elif isinstance(v, dict) and v.get("status") in ("not_found", "unavailable"):
+                    detail.append(f"{k}={v.get('status')}")
+            suffix = ("  " + "；".join(detail[:4])) if detail else ""
+            print(f"    - @{it.get('key', '?')}  [{it.get('status')}]  {it.get('doi', '')}{suffix}")
+        if len(issues) > 30:
+            print(f"    … 其余 {len(issues) - 30} 条略")
+    missing = summary.get("missing_doi") or []
+    if missing:
+        preview = "、".join(missing[:20]) + (" …" if len(missing) > 20 else "")
+        print(f"  无 DOI（未在线核验）: {len(missing)} 条 — {preview}")
+    return counts
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -152,6 +202,8 @@ def main() -> int:
     ap.add_argument("--bib", default=None, help="BibTeX 文件（默认 <root>/04_literature/references.bib）")
     ap.add_argument("--matrix", default=None, help="证据矩阵（默认 <root>/04_literature/evidence-matrix.md）")
     ap.add_argument("--no-words", action="store_true", help="不统计字数")
+    ap.add_argument("--online", action="store_true", help="联网核验 references.bib 中带 DOI 条目的元数据（需 lit_fetch.py）")
+    ap.add_argument("--mailto", default=None, help="在线核验使用的联系邮箱（默认读环境变量 LIT_MAILTO）")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
@@ -290,11 +342,27 @@ def main() -> int:
     else:
         print("  ✓ 无残留占位标记。")
 
+    online_counts = None
+    if args.online:
+        print("\n[6] 在线 DOI 元数据核验（--online）")
+        online_counts = run_online_check(bib_path, args.mailto)
+    else:
+        print("\n[6] 在线 DOI 元数据核验: 未启用（加 --online 可联网核验 references.bib）")
+    online_fail = bool(online_counts) and any(online_counts.get(k) for k in ONLINE_FLAGGED)
+
     print("\n" + "=" * 62)
-    if missing:
-        print(f"结论: 发现 {len(missing)} 个未定义引用 key，请补入证据矩阵/references.bib 或修正引用。")
+    if missing or online_fail:
+        reasons = []
+        if missing:
+            reasons.append(f"{len(missing)} 个未定义引用 key")
+        if online_fail:
+            reasons.append("在线元数据核验存在需人工复核的条目")
+        print("结论: " + "；".join(reasons) + "，请修正后重跑。")
         return 1
-    print("结论: 引用一致性检查通过（未发现未定义引用）。")
+    if args.online and online_counts is not None:
+        print("结论: 引用一致性检查通过（在线元数据核验全部 verified 或仅缺 DOI）。")
+    else:
+        print("结论: 引用一致性检查通过（未发现未定义引用）。")
     return 0
 
 

@@ -1,4 +1,24 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "default_agent": "review-writer"
+  "default_agent": "review-writer",
+  "mcp": {
+    "servers": {
+      "academic-search": {
+        "type": "local",
+        "command": ["uvx", "--from", "nature-academic-search==0.3.4", "nature-academic-search-mcp"],
+        "environment": {
+          "PUBMED_EMAIL": "{env:LIT_MAILTO}"
+        },
+        "disabled": true
+      },
+      "paper-search": {
+        "type": "local",
+        "command": ["uvx", "paper-search-mcp"],
+        "environment": {
+          "PAPER_SEARCH_MCP_UNPAYWALL_EMAIL": "{env:LIT_MAILTO}"
+        },
+        "disabled": true
+      }
+    }
+  }
 }

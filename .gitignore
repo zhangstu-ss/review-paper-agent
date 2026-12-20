@@ -24,3 +24,9 @@ venv/
 # Local scratch
 *.log
 tmp/
+
+# Literature full texts and caches (stay local; do not commit PDFs)
+04_literature/fulltext/
+04_literature/.cache/
+*.pdf
+*.source.json

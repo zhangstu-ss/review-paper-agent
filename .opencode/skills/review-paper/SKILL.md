@@ -22,7 +22,9 @@ description: 综述论文（叙述性/系统性/范围/文献计量等）的选�
 | `templates/02_design.md` | 阶段 2 研究设计 |
 | `templates/03_outline.md` | 阶段 3 大纲定稿 |
 | `templates/evidence-matrix.md` | 阶段 4 证据矩阵 |
-| `scripts/check_refs.py` | 校对引用时运行：检查 `[@key]` 与 `references.bib` / 证据矩阵的一致性 |
+| `scripts/check_refs.py` | 校对引用时运行：检查 `[@key]` 与 `references.bib` / 证据矩阵的一致性；加 `--online` 可联网核验 BibTeX 的 DOI 元数据 |
+| `scripts/lit_fetch.py` | 阶段 4 检索与核验：多源检索、DOI 逐字段核验、合法 OA 全文定位与下载（见 `references/search-and-screening.md` §1.6） |
+| `scripts/test_lit_fetch.py` | `lit_fetch.py` 的离线单元测试（不联网） |
 
 ## 全流程速览
 
@@ -30,7 +32,7 @@ description: 综述论文（叙述性/系统性/范围/文献计量等）的选�
 1. **头脑风暴** → `01_brainstorm.md`（已有综述盘点、候选切入点、核心论点、RQ、故事线、期刊候选）
 2. **研究设计** → `02_design.md`（综述类型、报告规范、检索式、纳排标准、筛选、提取、质量评估、综合方法）
 3. **大纲规划** → `03_outline_options.md` → `03_outline.md`（候选结构对比 → 选定 → 论点-证据-字数-图表映射）
-4. **文献检索与矩阵** → `04_literature/`（`search-log.md`、`evidence-matrix.md`、`references.bib`）
+4. **文献检索与矩阵** → `04_literature/`（`search-log.md`、`evidence-matrix.md`、`references.bib`，OA 全文与来源审计存于 `fulltext/`）
 5. **分节撰写** → `05_draft/S*.md`
 6. **合稿与评审** → `manuscript.md`、`07_review/`
 7. **定稿** → `08_submission-checklist.md`

@@ -41,6 +41,8 @@
 
 规则：系统性/范围综述至少检索 2 个学科数据库 + 参考文献回溯；叙述性综述也应在 `02_design.md` 记录实际使用的来源与时间范围。
 
+开放接口渠道：OpenAlex、Crossref、Europe PMC、arXiv 可通过 `lit_fetch.py` 检索与核验（免登录、可审计，见 §1.6）；中文商业库（CNKI、万方、维普）没有合规 API，仍由作者人工检索并在日志中登记。
+
 ### 1.4 检索式示例（仅示格式，实际按主题替换）
 
 ```text
@@ -63,9 +65,49 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 
 ### 1.5 检索日志（写入 `04_literature/search-log.md`，只追加不改写）
 
-| 编号 | 日期 | 数据库/平台 | 检索式（原样复制） | 字段/筛选器 | 时间范围 | 命中数 | 备注（导出/去重/筛选） |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Q1 | 2026-12-18 | Web of Science | TS=(...) | Article, Review；English | 2015–2026 | 0 | — |
+| 编号 | 日期 | 渠道/工具 | 数据库/平台 | 检索式（原样复制） | 字段/筛选器 | 时间范围 | 命中数 | 备注（失败来源/去重/筛选） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Q1 | 2026-12-18 | 人工（机构订阅） | Web of Science | TS=(...) | Article, Review；English | 2015–2026 | 0 | — |
+| Q2 | 2026-12-20 | lit_fetch.py search | OpenAlex、Crossref | "brazing superalloy" | 默认字段 | 2020–2026 | 32 | Europe PMC 超时；已去重 |
+
+使用 `lit_fetch.py search` 时，把输出顶层的 `query`、`sources_ok`、`errors`、`meta.<source>.total`、`count` 填入上表，并用 `-o 04_literature/search-runs/<编号>.json` 保存原始结果备查。
+
+### 1.6 开放接口工具 `lit_fetch.py`（默认渠道）
+
+脚本位于 `.opencode/skills/review-paper/scripts/lit_fetch.py`，仅用 Python 标准库（3.9+），无需安装第三方包。
+
+| 子命令 | 用途 | 示例（在项目根目录运行） |
+| --- | --- | --- |
+| `search` | 多源检索并去重（OpenAlex、Crossref、Europe PMC、arXiv） | `python .opencode/skills/review-paper/scripts/lit_fetch.py search "brazing superalloy" -n 20 --year-from 2020 -o 04_literature/search-runs/q2.json` |
+| `verify` | 按 DOI 回查 Crossref + OpenAlex，逐字段比对题名/首位作者/年份/期刊 | `... verify 10.xxxx/yyy --expected-title "…" --expected-first-author Zhang --expected-year 2024 --expected-journal "…"` |
+| `verify --bib` | 以 BibTeX 字段为期望值，批量核验文库中所有带 DOI 的条目 | `... verify --bib 04_literature/references.bib -o 04_literature/bib-audit.json` |
+| `oa` | 查询合法 OA 位置与许可（Unpaywall + OpenAlex + PMC） | `... oa 10.xxxx/yyy` |
+| `download` | **仅**下载 OA 来源给出的 PDF，校验 `%PDF-` 文件头并写入 `.source.json` | `... download 10.xxxx/yyy -o 04_literature/fulltext --name zhang2024brazing` |
+| `sources` | 显示当前配置并探测各来源连通性 | `... sources` |
+
+**核验状态**（`verify` 输出的 `status`）：
+
+| 状态 | 含义 | 处理 |
+| --- | --- | --- |
+| `verified` | 提供的期望字段全部匹配（可用来源中至少一个通过，且无来源报不符） | 证据矩阵标 `已核实(...)` |
+| `mismatch` | 题名、首位作者或年份不符 | 标 `存疑(字段不符)`，回出版社页面人工确认后再决定是否引用 |
+| `manual_needed` | 硬性字段通过，但期刊名缺失/不一致（缩写或版本差异），或来源仅见预印本 | 人工确认正式出版信息后再标 `已核实` |
+| `not_found` | DOI 在来源中不存在（HTTP 404） | 按无效 DOI 处理，不得引用 |
+| `unavailable` | 来源限流/超时（单源失败时其余来源仍给出结论） | 备注中记录失败来源，稍后重试或换渠道 |
+
+**环境变量与限额**（均可选，但强烈建议至少配置 `LIT_MAILTO`）：
+
+| 变量 | 作用 | 说明 |
+| --- | --- | --- |
+| `LIT_MAILTO` | 联系邮箱（Crossref polite pool / OpenAlex / Unpaywall / NCBI 共用） | Crossref 不带邮箱易被 429；Unpaywall 必须是真实邮箱 |
+| `UNPAYWALL_EMAIL` | Unpaywall 专用邮箱 | 未设则回退 `LIT_MAILTO` |
+| `OPENALEX_API_KEY` | OpenAlex 免费 key | 无 key 共享 `$0.10/天/IP` 预算（每次查询约 `$0.001`）；免费 key 为 `$1/天`，见 https://openalex.org/settings/api |
+| `NCBI_API_KEY` / `NCBI_EMAIL` | PMC ID Converter 等 NCBI 接口 | 可选 |
+
+- 限速已内置：Crossref ≤1 req/s、OpenAlex 0.25s 间隔、Europe PMC 0.5s、arXiv 3s、Unpaywall 0.25s、PMC 0.4s。429/503 自动退避重试 2 次；单源失败不影响其他来源，`errors` 字段如实返回。
+- `--cache-dir 04_literature/.cache` 可缓存 24 小时内的 JSON 响应，避免重复核验反复请求（缓存目录不提交）。
+- `verify --bib` 与 `check_refs.py --online` 会对每条 DOI 请求 Crossref + OpenAlex，耗时约每条约 1–2 秒；批量核验建议配置 `LIT_MAILTO` 并耐心等待。
+- **可选 MCP（默认禁用）**：`.opencode/opencode.json` 预置 `academic-search`（`nature-academic-search`，MIT）与 `paper-search`（`paper-search-mcp`，MIT），均带 `"disabled": true`。需要时把对应条目的 `disabled` 改为 `false`（本机需安装 `uv`，见 README），再用 `opencode mcp list` 确认连接。`paper-search` 只用于 OA 来源，**禁止**使用 Sci-Hub 回退或 `--use-scihub`；不配置任何第三方 LLM 中转。
 
 ## 2. 纳入与排除标准
 
@@ -137,15 +179,18 @@ Filters: Review, Systematic Review, from 2015/1/1 to 2026/12/31
 
 ## 7. 元数据核实与记录规范
 
-- 验证 DOI：`https://api.crossref.org/works/<DOI>`（题名、作者、刊名、年份、卷期页）；备选 OpenAlex、Semantic Scholar、PubMed E-utilities、arXiv API、DBLP API。
-- 核实顺序：DOI → Crossref 元数据 → 出版社页面（摘要/卷期页）→ 必要时检索题名确认。
+- 验证 DOI：优先用 `lit_fetch.py verify`（Crossref + OpenAlex 双源逐字段核验，见 §1.6）；手工核对可用 `https://api.crossref.org/works/<DOI>`、`https://api.openalex.org/works/https://doi.org/<DOI>`（备选 Europe PMC、PubMed E-utilities、arXiv API）。
+- 核实顺序：DOI → Crossref/OpenAlex 元数据 → 出版社页面（摘要/卷期页）→ 必要时检索题名确认。
 - 只有题名+作者+年份匹配且至少一个唯一标识（DOI/PMID/arXiv ID/稳定 URL）一致，才标"已核实"；仅凭数据库搜索摘要标"部分"；凭记忆补全的字段一律不写。
-- 被引用的关键数据/结论必须回到原文（PDF 或全文页面）确认；只读摘要时要标注 `[未见全文]`。
+- 批量核验：`lit_fetch.py verify --bib 04_literature/references.bib` 或 `check_refs.py --online`。`mismatch` / `not_found` 必须修正或剔除；`manual_needed` 须回出版社页面确认；`unavailable` 记录失败来源后重试。
+- 被引用的关键数据/结论必须回到原文（PDF 或全文页面）确认；只读摘要时要标注 `[未见全文]`，并在证据矩阵备注中写明待人工获取。
 - 文献库与证据矩阵中的 citation key 必须一致；重复条目合并时保留最完整的记录并在备注注明合并来源。
 
 ## 8. 检索资源与常见问题
 
-- 付费墙：先查机构图书馆、作者主页、机构知识库、预印本（arXiv、SSRN、medRxiv、ChemRxiv）；无法获得全文时标注 `[仅摘要]`，不要编造细节。
-- 数据库不可用：改用 OpenAlex / Semantic Scholar / Crossref 检索并如实记录工具限制。
+- 全文获取顺序（合法渠道优先）：① `lit_fetch.py oa <DOI>` 查询 OA 位置 → `download` 下载 OA PDF（保存到 `04_literature/fulltext/`，附 `.source.json` 来源审计）；② PMC / Europe PMC / arXiv / 作者主页 / 机构知识库；③ 仍无全文时走机构图书馆人工获取（付费墙文章由作者下载，agent 不代登）。
+- 合规红线：不使用 Sci-Hub 及镜像，不绕过付费墙/验证码/登录，不批量抓取 CNKI / 万方 / 维普 / Google Scholar；中文商业库只做人工检索并登记日志。
+- 无法获得全文时标注 `[仅摘要]` / `[未见全文]`，并列入待人工获取清单，不要编造细节或推测结论。
+- 数据库不可用（429/超时/无 key）：改用 `lit_fetch.py` 其他来源或 websearch 降级，并在检索日志的 `errors`/备注中如实记录工具限制，不得用记忆补全。
 - 检索结果过少：减少 AND 概念块、增加同义词、放宽时间、启用滚雪球；结果过多：加限定字段（标题）、限定文献类型、缩小时间窗、加核心概念块。
 - 检索过时：每轮写作前对关键检索式重跑或限近 1–2 年增量检索，并在日志中记录更新。

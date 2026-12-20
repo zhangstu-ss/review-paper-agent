@@ -14,6 +14,8 @@
 | `04_literature/search-log.md` | 检索日志：数据库、检索式、日期、命中数 | lit-scout |
 | `04_literature/evidence-matrix.md` | 文献证据矩阵（正文引用的唯一依据） | lit-scout |
 | `04_literature/references.bib` | BibTeX 参考文献库（仅收录已核实条目） | lit-scout / review-writer |
+| `04_literature/fulltext/` | OA 全文 PDF 与来源审计记录（`<key>.pdf` + `<key>.source.json`，仅本地保存） | lit-scout |
+| `04_literature/search-runs/` | 原始检索结果 JSON（可选，供复查） | lit-scout |
 | `05_draft/` | 分节草稿，文件名与大纲章节编号对应，如 `S3.2_xxx.md` | review-writer |
 | `06_figures/` | 图表规划、图注、绘图脚本与草稿 | review-writer |
 | `07_review/review-round-N.md` | 审稿意见（peer-reviewer 返回后由 review-writer 保存） | review-writer |
@@ -35,6 +37,7 @@
 - **严禁编造**文献、作者、年份、期刊、DOI、数据或引文原句。元数据以 DOI / Crossref / 出版社页面为准。
 - 区分"文献所述"与"作者推论"；推论用"这表明/提示/可能"等措辞显式标出。
 - 引用数据、样本量、性能指标时必须与证据矩阵一致，并在首次出现处给出出处。
+- 文献检索、元数据核验与全文获取优先使用 `review-paper` 技能自带的 `lit_fetch.py`（用法见 `references/search-and-screening.md` §1.6）。全文只从开放获取（OA）链接或作者所在机构订阅（人工）获取，**不得**使用 Sci-Hub、绕过付费墙/登录或批量抓取 CNKI/万方/Google Scholar；工具失败或未找到合法 OA 时如实记录，不得用记忆补全。
 
 ## 写作语言
 
